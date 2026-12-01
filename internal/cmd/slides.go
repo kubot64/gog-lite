@@ -189,6 +189,15 @@ func (c *SlidesWriteCmd) Run(ctx context.Context, root *RootFlags) error {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
 	}
 
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "slides.write",
+		Account: normalizeEmail(c.Account),
+		Target:  c.PresentationID,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
 	required, err := actionRequiresApproval("slides.write")
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
@@ -225,15 +234,6 @@ func (c *SlidesWriteCmd) Run(ctx context.Context, root *RootFlags) error {
 	resp, err := svc.Presentations.BatchUpdate(c.PresentationID, req).Do()
 	if err != nil {
 		return writeGoogleAPIError("slides_write_error", err)
-	}
-
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "slides.write",
-		Account: normalizeEmail(c.Account),
-		Target:  c.PresentationID,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	occurrences := int64(0)

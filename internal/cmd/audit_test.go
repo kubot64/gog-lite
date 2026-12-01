@@ -47,7 +47,7 @@ func TestAppendAuditLog_WritesJSONLine(t *testing.T) {
 	if !strings.Contains(s, `"hash":"`) {
 		t.Fatalf("missing hash in %q", s)
 	}
-	if !strings.Contains(s, `"hash_alg":"hmac-sha256"`) {
+	if !strings.Contains(s, `"hash_alg":"hmac-sha256-v2"`) {
 		t.Fatalf("missing hmac hash_alg in %q", s)
 	}
 }
@@ -94,6 +94,88 @@ func TestAppendAuditLog_HashChain(t *testing.T) {
 	}
 	if err := verifyAuditLog(path); err != nil {
 		t.Fatalf("verifyAuditLog: %v", err)
+	}
+}
+
+func TestAuditWritesVersionedStructuredRecords(t *testing.T) {
+	path := setupAuditHome(t)
+	if err := appendAuditLog(path, auditEntry{Action: "docs.create", Account: "owner@example.com", Target: "Review | Notes"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readAuditEntries(path)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("read audit record: %v", err)
+	}
+	if entries[0].HashAlg != "hmac-sha256-v2" {
+		t.Fatalf("hash_alg = %q, want hmac-sha256-v2", entries[0].HashAlg)
+	}
+	if err := verifyAuditLog(path); err != nil {
+		t.Fatalf("verify unchanged delimiter in document title: %v", err)
+	}
+	entries[0].Target = "Updated title"
+	if err := writeAuditEntries(path, entries); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAuditLog(path); err == nil {
+		t.Fatal("accepted changed target")
+	}
+}
+
+func TestAuditV1Compatibility(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		target string
+		valid  bool
+	}{
+		{name: "unambiguous history", target: "doc-1", valid: true},
+		{name: "ambiguous history", target: "Review | Notes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := setupAuditHome(t)
+			key, err := loadAuditMACKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := auditEntry{
+				Timestamp: "2020-01-02T03:04:05Z", Action: "docs.create",
+				Account: "owner@example.com", Target: tt.target, HashAlg: "hmac-sha256",
+			}
+			entry.Hash = computeAuditMAC([]byte("2020-01-02T03:04:05Z|docs.create|owner@example.com|"+tt.target+"|false|"), key)
+			if err := writeAuditEntries(path, []auditEntry{entry}); err != nil {
+				t.Fatal(err)
+			}
+			err = appendAuditLog(path, auditEntry{Action: "docs.write"})
+			if !tt.valid {
+				if err == nil || !strings.Contains(err.Error(), "ambiguous legacy audit record") {
+					t.Fatalf("expected an actionable error for ambiguous history, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("append to compatible history: %v", err)
+			}
+			if err := verifyAuditLog(path); err != nil {
+				t.Fatalf("verify mixed-version chain: %v", err)
+			}
+		})
+	}
+}
+
+func TestAuditRejectsNoncanonicalFieldNames(t *testing.T) {
+	path := setupAuditHome(t)
+	if err := appendAuditLog(path, auditEntry{Action: "docs.write", Target: "doc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := bytes.Replace(data, []byte(`"target":`), []byte(`"Target":`), 1)
+	if err := os.WriteFile(path, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAuditLog(path); err == nil || !strings.Contains(err.Error(), "noncanonical audit record") {
+		t.Fatalf("expected noncanonical audit record error, got %v", err)
 	}
 }
 

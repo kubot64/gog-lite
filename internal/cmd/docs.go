@@ -2,16 +2,18 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"google.golang.org/api/docs/v1"
 
+	"github.com/kubot64/gog-lite/internal/config"
 	"github.com/kubot64/gog-lite/internal/googleapi"
 	"github.com/kubot64/gog-lite/internal/output"
 )
@@ -101,10 +103,11 @@ func truncateText(text string, maxBytes int) (string, bool) {
 
 // DocsCreateCmd creates a new document.
 type DocsCreateCmd struct {
-	Account      string `name:"account" required:"" short:"a" help:"Google account email."`
-	Title        string `name:"title" required:"" help:"Document title."`
-	Content      string `name:"content" help:"Initial document content."`
-	ContentStdin bool   `name:"content-stdin" help:"Read initial content from stdin."`
+	ApprovalFlags `embed:""`
+	Account       string `name:"account" required:"" short:"a" help:"Google account email."`
+	Title         string `name:"title" required:"" help:"Document title."`
+	Content       string `name:"content" help:"Initial document content."`
+	ContentStdin  bool   `name:"content-stdin" help:"Read initial content from stdin."`
 }
 
 func (c *DocsCreateCmd) Run(ctx context.Context, root *RootFlags) error {
@@ -124,6 +127,11 @@ func (c *DocsCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 	}
 
 	dryRun := root.DryRun
+	required, err := configuredApprovalRequired("docs.create")
+	if err != nil {
+		return err
+	}
+
 	if dryRun {
 		if err := appendAuditLog(root.AuditLog, auditEntry{
 			Action:  "docs.create",
@@ -137,11 +145,23 @@ func (c *DocsCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 			"account":        c.Account,
 			"title":          c.Title,
 			"content_length": len(content),
-		}, dryRunPayloadOptions{WouldCallAPI: true}))
+		}, dryRunPayloadOptions{RequiresApprovalToken: required, WouldCallAPI: true}))
 	}
 
 	if err := enforceWriteRateLimit("docs.create"); err != nil {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
+	}
+
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "docs.create",
+		Account: normalizeEmail(c.Account),
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
+	if err := c.ApprovalFlags.consumeIfRequired(required, c.Account, "docs.create"); err != nil {
+		return err
 	}
 
 	docSvc, err := currentCommandDeps().newDocsWriteService(ctx, c.Account)
@@ -173,14 +193,6 @@ func (c *DocsCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 			return writeGoogleAPIError("docs_write_error", err)
 		}
 	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "docs.create",
-		Account: normalizeEmail(c.Account),
-		Target:  created.DocumentId,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
-	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{
 		"id":    created.DocumentId,
@@ -191,11 +203,12 @@ func (c *DocsCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 
 // DocsExportCmd exports a document to PDF, DOCX, TXT, ODT, or HTML.
 type DocsExportCmd struct {
-	Account   string `name:"account" required:"" short:"a" help:"Google account email."`
-	DocID     string `name:"doc-id" required:"" help:"Google Docs document ID."`
-	Format    string `name:"format" required:"" help:"Export format: pdf, docx, txt, odt, html."`
-	Output    string `name:"output" required:"" help:"Output file path."`
-	Overwrite bool   `name:"overwrite" help:"Allow overwriting an existing output file (default: disabled)."`
+	ApprovalFlags `embed:""`
+	Account       string `name:"account" required:"" short:"a" help:"Google account email."`
+	DocID         string `name:"doc-id" required:"" help:"Google Docs document ID."`
+	Format        string `name:"format" required:"" help:"Export format: pdf, docx, txt, odt, html."`
+	Output        string `name:"output" required:"" help:"Output file path."`
+	Overwrite     bool   `name:"overwrite" help:"Allow overwriting an existing output file (default: disabled)."`
 }
 
 var exportMIMETypes = map[string]string{
@@ -210,7 +223,8 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 	if err := enforceActionPolicy(c.Account, "docs.export"); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
-	if err := ensureWithinAllowedOutputDir(c.Output, root.AllowedOutputDir); err != nil {
+	export, err := checkExportOutput(c.Output, root.AllowedOutputDir)
+	if err != nil {
 		return output.WriteError(output.ExitCodePermission, "output_not_allowed", err.Error())
 	}
 
@@ -221,9 +235,11 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 	}
 
 	dryRun := root.DryRun
-	if err := rejectOutputPathSymlinks(c.Output); err != nil {
-		return output.WriteError(output.ExitCodeError, "output_not_allowed", err.Error())
+	required, err := configuredApprovalRequired("docs.export")
+	if err != nil {
+		return err
 	}
+
 	if dryRun {
 		if err := appendAuditLog(root.AuditLog, auditEntry{
 			Action:  "docs.export",
@@ -239,17 +255,39 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 			"format":    c.Format,
 			"output":    c.Output,
 			"overwrite": c.Overwrite,
-		}, dryRunPayloadOptions{WouldCallAPI: true}))
+		}, dryRunPayloadOptions{RequiresApprovalToken: required, WouldCallAPI: true}))
 	}
 
 	if err := enforceWriteRateLimit("docs.export"); err != nil {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
 	}
 
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "docs.export",
+		Account: normalizeEmail(c.Account),
+		Target:  c.Output,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
+	if err := c.ApprovalFlags.consumeIfRequired(required, c.Account, "docs.export"); err != nil {
+		return err
+	}
+
 	driveSvc, err := currentCommandDeps().newDriveReadOnlyService(ctx, c.Account)
 	if err != nil {
 		return docsAuthError(err)
 	}
+
+	destination, err := export.openParent(true)
+	if errors.Is(err, errExportPathDenied) {
+		return output.WriteError(output.ExitCodePermission, "output_not_allowed", err.Error())
+	}
+	if err != nil {
+		return output.WriteError(output.ExitCodeError, "file_write_error", fmt.Sprintf("open output directory: %v", err))
+	}
+	defer destination.Close()
 
 	resp, err := driveSvc.Files.Export(c.DocID, mimeType).Download()
 	if err != nil {
@@ -258,17 +296,9 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 
 	defer resp.Body.Close()
 
-	written, err := writeFileAtomically(c.Output, resp.Body, c.Overwrite)
+	written, err := writeFileAtomically(destination, filepath.Base(export.path), resp.Body, c.Overwrite)
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "file_write_error", fmt.Sprintf("write output file: %v", err))
-	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "docs.export",
-		Account: normalizeEmail(c.Account),
-		Target:  c.Output,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{
@@ -293,7 +323,11 @@ type DocsWriteCmd struct {
 }
 
 func (c *DocsWriteCmd) Run(ctx context.Context, root *RootFlags) error {
-	if err := enforceActionPolicy(c.Account, "docs.write"); err != nil {
+	action := "docs.write"
+	if c.Replace {
+		action = "docs.write.replace"
+	}
+	if err := enforceActionPolicy(c.Account, action); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
 
@@ -314,6 +348,21 @@ func (c *DocsWriteCmd) Run(ctx context.Context, root *RootFlags) error {
 			"--replace requires --confirm-replace to reduce destructive mistakes")
 	}
 
+	approvalAction := "docs.write"
+	required, err := configuredApprovalRequired(approvalAction)
+	if err != nil {
+		return err
+	}
+	if c.Replace {
+		replaceRequired, err := configuredApprovalRequired("docs.write.replace")
+		if err != nil {
+			return err
+		}
+		if replaceRequired {
+			required, approvalAction = true, "docs.write.replace"
+		}
+	}
+
 	if dryRun {
 		if err := appendAuditLog(root.AuditLog, auditEntry{
 			Action:  "docs.write",
@@ -322,14 +371,6 @@ func (c *DocsWriteCmd) Run(ctx context.Context, root *RootFlags) error {
 			DryRun:  true,
 		}); err != nil {
 			return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
-		}
-		required := false
-		if c.Replace {
-			approvalRequired, err := actionRequiresApproval("docs.write.replace")
-			if err != nil {
-				return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
-			}
-			required = approvalRequired
 		}
 		return output.WriteJSON(os.Stdout, newDryRunPayload("docs.write", map[string]any{
 			"account":         c.Account,
@@ -348,20 +389,18 @@ func (c *DocsWriteCmd) Run(ctx context.Context, root *RootFlags) error {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
 	}
 
-	if c.Replace {
-		required, err := actionRequiresApproval("docs.write.replace")
-		if err != nil {
-			return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
-		}
-		if required {
-			token, err := resolveApprovalTokenInput(c.ApprovalToken, c.ApprovalTokenFile)
-			if err != nil {
-				return output.WriteError(output.ExitCodePermission, "approval_required", err.Error())
-			}
-			if err := consumeApprovalToken(c.Account, "docs.write.replace", token); err != nil {
-				return output.WriteError(output.ExitCodePermission, "approval_required", err.Error())
-			}
-		}
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "docs.write",
+		Account: normalizeEmail(c.Account),
+		Target:  c.DocID,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
+	approval := ApprovalFlags{ApprovalToken: c.ApprovalToken, ApprovalTokenFile: c.ApprovalTokenFile}
+	if err := approval.consumeIfRequired(required, c.Account, approvalAction); err != nil {
+		return err
 	}
 
 	docSvc, err := currentCommandDeps().newDocsWriteService(ctx, c.Account)
@@ -413,14 +452,6 @@ func (c *DocsWriteCmd) Run(ctx context.Context, root *RootFlags) error {
 		Requests: requests,
 	}).Do(); err != nil {
 		return writeGoogleAPIError("docs_write_error", err)
-	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "docs.write",
-		Account: normalizeEmail(c.Account),
-		Target:  c.DocID,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{
@@ -482,6 +513,15 @@ func (c *DocsFindReplaceCmd) Run(ctx context.Context, root *RootFlags) error {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
 	}
 
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "docs.find_replace",
+		Account: normalizeEmail(c.Account),
+		Target:  c.DocID,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
 	required, err := actionRequiresApproval("docs.find_replace")
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
@@ -518,14 +558,6 @@ func (c *DocsFindReplaceCmd) Run(ctx context.Context, root *RootFlags) error {
 	resp, err := docSvc.Documents.BatchUpdate(c.DocID, req).Do()
 	if err != nil {
 		return writeGoogleAPIError("docs_find_replace_error", err)
-	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "docs.find_replace",
-		Account: normalizeEmail(c.Account),
-		Target:  c.DocID,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	occurrences := int64(0)
@@ -576,40 +608,21 @@ func docBodyLength(doc *docs.Document) int64 {
 	return last.EndIndex
 }
 
-func writeFileAtomically(outputPath string, src io.Reader, overwrite bool) (int64, error) {
-	if strings.TrimSpace(outputPath) == "" {
-		return 0, fmt.Errorf("output path is empty")
-	}
-	if err := rejectOutputPathSymlinks(outputPath); err != nil {
-		return 0, err
-	}
-
+func writeFileAtomically(destination *exportDestination, name string, src io.Reader, overwrite bool) (int64, error) {
 	if !overwrite {
-		if _, err := os.Stat(outputPath); err == nil {
+		if _, err := destination.Lstat(name); err == nil {
 			return 0, fmt.Errorf("output file already exists; pass --overwrite to replace it")
 		} else if !os.IsNotExist(err) {
 			return 0, fmt.Errorf("check output file: %w", err)
 		}
 	}
 
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return 0, fmt.Errorf("ensure output dir: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(dir, ".gog-lite-export-*")
+	tmpPath := ".gog-lite-export-" + rand.Text()
+	tmp, err := destination.openTemp(tmpPath)
 	if err != nil {
 		return 0, fmt.Errorf("create temp file: %w", err)
 	}
-
-	tmpPath := tmp.Name()
-	cleanupTmp := true
-	defer func() {
-		_ = tmp.Close()
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	defer tmp.cleanup()
 
 	written, err := io.Copy(tmp, src)
 	if err != nil {
@@ -618,98 +631,48 @@ func writeFileAtomically(outputPath string, src io.Reader, overwrite bool) (int6
 	if err := tmp.Sync(); err != nil {
 		return 0, fmt.Errorf("sync temp file: %w", err)
 	}
-	if err := tmp.Close(); err != nil {
-		return 0, fmt.Errorf("close temp file: %w", err)
-	}
-
-	if overwrite {
-		if err := os.Rename(tmpPath, outputPath); err != nil {
-			return 0, fmt.Errorf("replace output file: %w", err)
-		}
-		cleanupTmp = false
-		return written, nil
-	}
-
-	if _, err := os.Stat(outputPath); err == nil {
+	if err := tmp.publish(name, overwrite); !overwrite && errors.Is(err, os.ErrExist) {
 		return 0, fmt.Errorf("output file already exists; pass --overwrite to replace it")
-	} else if !os.IsNotExist(err) {
-		return 0, fmt.Errorf("check output file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, outputPath); err != nil {
+	} else if err != nil {
 		return 0, fmt.Errorf("commit output file: %w", err)
 	}
-	cleanupTmp = false
 
 	return written, nil
 }
 
-func rejectOutputPathSymlinks(outputPath string) error {
-	absPath, err := filepath.Abs(outputPath)
+func ensureExportOutsideConfigDir(outputPath string) error {
+	dir, err := config.Dir()
 	if err != nil {
-		return fmt.Errorf("resolve output path: %w", err)
+		return err
 	}
-
-	current := absPath
-	for {
-		info, err := os.Lstat(current)
-		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				if runtime.GOOS == "darwin" && isDarwinSystemPathAlias(current) {
-					// macOS exposes common roots like /var as symlinks to /private/var.
-				} else {
-					return fmt.Errorf("output path must not use symlinks")
-				}
-			}
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("stat output path: %w", err)
+	configDir, err := resolvePathForContainment(dir)
+	if err != nil {
+		return err
+	}
+	resolved, err := resolvePathForContainment(outputPath)
+	if err != nil {
+		return err
+	}
+	if name, err := filepath.Rel(configDir, resolved); err == nil && filepath.IsLocal(name) {
+		return fmt.Errorf("output path must be outside the gog-lite config directory")
+	}
+	// Compare existing ancestors by identity for case-insensitive filesystems.
+	configInfo, err := os.Stat(configDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for current := resolved; ; current = filepath.Dir(current) {
+		info, err := os.Stat(current)
+		if err == nil && os.SameFile(configInfo, info) {
+			return fmt.Errorf("output path must be outside the gog-lite config directory")
 		}
-
-		parent := filepath.Dir(current)
-		if parent == current {
+		if filepath.Dir(current) == current {
 			return nil
 		}
-		current = parent
 	}
-}
-
-func isDarwinSystemPathAlias(path string) bool {
-	switch filepath.Clean(path) {
-	case "/var", "/tmp", "/etc":
-		return true
-	default:
-		return false
-	}
-}
-
-func ensureWithinAllowedOutputDir(outputPath, allowedDir string) error {
-	allowedDir = strings.TrimSpace(allowedDir)
-	if allowedDir == "" {
-		return nil
-	}
-
-	outResolved, err := resolvePathForContainment(outputPath)
-	if err != nil {
-		return fmt.Errorf("resolve output path: %w", err)
-	}
-	allowedResolved, err := resolvePathForContainment(allowedDir)
-	if err != nil {
-		return fmt.Errorf("resolve allowed output dir: %w", err)
-	}
-	if outResolved == allowedResolved {
-		return nil
-	}
-
-	prefix := allowedResolved + string(os.PathSeparator)
-	if allowedResolved == string(os.PathSeparator) {
-		prefix = allowedResolved
-	}
-
-	if !strings.HasPrefix(outResolved, prefix) {
-		return fmt.Errorf("output path must be under %s", allowedResolved)
-	}
-
-	return nil
 }
 
 func resolvePathForContainment(path string) (string, error) {

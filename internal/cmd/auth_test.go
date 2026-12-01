@@ -247,6 +247,44 @@ func TestApprovalTokenCmd_TargetActionPolicyDenied(t *testing.T) {
 	}
 }
 
+func TestApprovalTokenCmd_LegacyGmailActionUsesDraftPolicy(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	if err := config.WritePolicy(config.PolicyFile{
+		AllowedActions:         []string{"auth.approval_token", "gmail.draft"},
+		RequireApprovalActions: []string{"gmail.send"},
+	}); err != nil {
+		t.Fatalf("WritePolicy: %v", err)
+	}
+
+	cmd := &AuthApprovalTokenCmd{
+		Account: "a@example.com",
+		Action:  "gmail.send",
+		TTL:     "10m",
+	}
+	var runErr error
+	stdout := captureStdout(t, func() {
+		runErr = cmd.Run(context.Background(), &RootFlags{DryRun: true})
+	})
+	if runErr != nil {
+		t.Fatalf("approval token dry-run: %v", runErr)
+	}
+
+	var payload struct {
+		Params struct {
+			Action string `json:"action"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+		t.Fatalf("parse stdout JSON: %v", err)
+	}
+	if payload.Params.Action != cmd.Action {
+		t.Errorf("action = %q, want %q", payload.Params.Action, cmd.Action)
+	}
+}
+
 func TestApprovalTokenCmd_DryRun(t *testing.T) {
 	cfgHome := t.TempDir()
 	t.Setenv("HOME", cfgHome)
@@ -742,7 +780,7 @@ func TestEmergencyRevokeCmd_AlreadyBlockedLeavesPolicyUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PolicyPath: %v", err)
 	}
-	raw := []byte("{\n  \"blocked_accounts\": [\"Victim@Example.com\", \"other@example.com\"]\n}\n")
+	raw := []byte("{\n  \"allowed_actions\": [\"auth.emergency_revoke\"],\n  \"blocked_accounts\": [\"Victim@Example.com\", \"other@example.com\"]\n}\n")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatalf("write policy: %v", err)
 	}
@@ -900,7 +938,7 @@ func TestExecute_AuthLoginExchangeOmitsBody(t *testing.T) {
 	const marker = "leak-marker-9f3c2a"
 	const clientSecret = "super-secret-client-secret"
 	const account = "test@example.com"
-	const state = "teststate"
+	const state = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	const authCode = "auth-code-" + marker
 	const redirectURI = "http://127.0.0.1:9/oauth2/callback"
 
@@ -1053,7 +1091,7 @@ func TestExecute_AuthLoginExchangeKeepsOtherErrors(t *testing.T) {
 		"gog-lite", "auth", "login",
 		"--account", "test@example.com",
 		"--services", "gmail",
-		"--auth-url", "http://127.0.0.1:9/oauth2/callback?code=" + marker + "&state=missing-state",
+		"--auth-url", "http://127.0.0.1:9/oauth2/callback?code=" + marker + "&state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 	}
 
 	var runErr error
@@ -1085,7 +1123,7 @@ func TestExecute_AuthLoginUserInfoOmitsBody(t *testing.T) {
 	const marker = "leak-marker-9f3c2a"
 	const clientSecret = "super-secret-client-secret"
 	const account = "test@example.com"
-	const state = "teststate"
+	const state = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	const authCode = "auth-code-" + marker
 	const accessToken = "access-token-" + marker
 	const refreshToken = "refresh-token-" + marker

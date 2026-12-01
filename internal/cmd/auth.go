@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,9 @@ type AuthLoginCmd struct {
 
 func (c *AuthLoginCmd) Run(ctx context.Context, root *RootFlags) error {
 	account := normalizeEmail(c.Account)
+	if err := enforceActionPolicy(account, "auth.login"); err != nil {
+		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
+	}
 	services, err := parseServices(c.Services)
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "invalid_services", err.Error())
@@ -47,6 +51,22 @@ func (c *AuthLoginCmd) Run(ctx context.Context, root *RootFlags) error {
 	scopes, err := googleauth.ScopesForServices(services)
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "scope_error", err.Error())
+	}
+	serviceNames := make([]string, 0, len(services))
+	for _, svc := range services {
+		serviceNames = append(serviceNames, string(svc))
+	}
+	exchanging := strings.TrimSpace(c.AuthURL) != ""
+	audit := auditEntry{Action: "auth.login", Account: account, Target: strings.Join(serviceNames, ","), DryRun: root.DryRun}
+	if root.DryRun {
+		if err := appendAuditLog(root.AuditLog, audit); err != nil {
+			return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+		}
+		return output.WriteJSON(os.Stdout, newDryRunPayload("auth.login", map[string]any{
+			"account":       account,
+			"services":      serviceNames,
+			"force_consent": c.ForceConsent,
+		}, dryRunPayloadOptions{WouldCallAPI: exchanging}))
 	}
 
 	deps := currentCommandDeps()
@@ -66,7 +86,10 @@ func (c *AuthLoginCmd) Run(ctx context.Context, root *RootFlags) error {
 	}
 
 	// Step 2: exchange code for token.
-	if strings.TrimSpace(c.AuthURL) != "" {
+	if exchanging {
+		if err := appendAuditLog(root.AuditLog, audit); err != nil {
+			return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+		}
 		result, err := deps.authStep2(ctx, creds, opts, c.AuthURL)
 		if err != nil {
 			return output.WriteError(output.ExitCodeError, "auth_exchange_error", authExchangeErrorMessage(err))
@@ -85,11 +108,6 @@ func (c *AuthLoginCmd) Run(ctx context.Context, root *RootFlags) error {
 			return output.WriteError(output.ExitCodeError, "keyring_error", err.Error())
 		}
 
-		serviceNames := make([]string, 0, len(services))
-		for _, svc := range services {
-			serviceNames = append(serviceNames, string(svc))
-		}
-
 		tok := secrets.Token{
 			Email:        account,
 			Services:     serviceNames,
@@ -100,15 +118,6 @@ func (c *AuthLoginCmd) Run(ctx context.Context, root *RootFlags) error {
 		if err := store.SetToken(account, tok); err != nil {
 			return output.WriteError(output.ExitCodeError, "store_token_error", err.Error())
 		}
-		if err := appendAuditLog(root.AuditLog, auditEntry{
-			Action:  "auth.login",
-			Account: account,
-			Target:  strings.Join(serviceNames, ","),
-			DryRun:  false,
-		}); err != nil {
-			return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
-		}
-
 		return output.WriteJSON(os.Stdout, map[string]any{
 			"stored":   true,
 			"email":    account,
@@ -175,6 +184,17 @@ type AuthRemoveCmd struct {
 }
 
 func (c *AuthRemoveCmd) Run(_ context.Context, root *RootFlags) error {
+	if err := enforceActionAllowlist("auth.remove"); err != nil {
+		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
+	}
+	account := normalizeEmail(c.Account)
+	if err := appendAuditLog(root.AuditLog, auditEntry{Action: "auth.remove", Account: account, DryRun: root.DryRun}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+	if root.DryRun {
+		return output.WriteJSON(os.Stdout, newDryRunPayload("auth.remove", map[string]any{"account": account}, dryRunPayloadOptions{}))
+	}
+
 	store, err := secrets.OpenDefault()
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "keyring_error", err.Error())
@@ -183,14 +203,6 @@ func (c *AuthRemoveCmd) Run(_ context.Context, root *RootFlags) error {
 	if err := store.DeleteToken(c.Account); err != nil {
 		return output.WriteError(output.ExitCodeError, "remove_error", err.Error())
 	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "auth.remove",
-		Account: normalizeEmail(c.Account),
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
-	}
-
 	return output.WriteJSON(os.Stdout, map[string]any{
 		"removed": true,
 		"email":   c.Account,
@@ -269,7 +281,7 @@ func (c *AuthApprovalTokenCmd) Run(_ context.Context, root *RootFlags) error {
 	if err := enforceActionPolicy(account, "auth.approval_token"); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
-	if err := enforceActionPolicy(account, action); err != nil {
+	if err := enforceActionPolicy(account, canonicalApprovalAction(action)); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
 
@@ -304,6 +316,14 @@ func (c *AuthApprovalTokenCmd) Run(_ context.Context, root *RootFlags) error {
 		}, dryRunPayloadOptions{WouldCallAPI: false}))
 	}
 
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "auth.approval_token",
+		Account: account,
+		Target:  action,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
 	sweepIssuedApprovalTokenFiles(time.Now().UTC())
 
 	token, expiresAt, err := issueApprovalToken(account, action, ttl)
@@ -313,14 +333,6 @@ func (c *AuthApprovalTokenCmd) Run(_ context.Context, root *RootFlags) error {
 	tokenFile, err := writeIssuedApprovalTokenFile(token)
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "approval_token_error", err.Error())
-	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "auth.approval_token",
-		Account: account,
-		Target:  action,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	payload := map[string]any{
@@ -346,16 +358,14 @@ type AuthEmergencyRevokeCmd struct {
 var revokeRefreshToken = googleauth.RevokeRefreshToken
 
 func (c *AuthEmergencyRevokeCmd) Run(ctx context.Context, root *RootFlags) error {
+	if err := enforceActionAllowlist("auth.emergency_revoke"); err != nil {
+		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
+	}
 	account := normalizeEmail(c.Account)
+	if err := appendAuditLog(root.AuditLog, auditEntry{Action: "auth.emergency_revoke", Account: account, DryRun: root.DryRun}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
 	if root.DryRun {
-		if err := appendAuditLog(root.AuditLog, auditEntry{
-			Action:  "auth.emergency_revoke",
-			Account: account,
-			DryRun:  true,
-		}); err != nil {
-			return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
-		}
-
 		return output.WriteJSON(os.Stdout, map[string]any{
 			"dry_run": true,
 			"action":  "auth.emergency_revoke",
@@ -389,9 +399,9 @@ func (c *AuthEmergencyRevokeCmd) Run(ctx context.Context, root *RootFlags) error
 	err = revokeRefreshToken(ctx, tok.RefreshToken)
 	switch {
 	case err == nil:
-		return finishEmergencyRevoke(store, root, account, false)
+		return finishEmergencyRevoke(store, account, false)
 	case errors.Is(err, googleauth.ErrAlreadyRevoked):
-		return finishEmergencyRevoke(store, root, account, true)
+		return finishEmergencyRevoke(store, account, true)
 	default:
 		// Revoke was not confirmed (transport error, 5xx, or a refusal other than
 		// invalid_token). Block locally anyway and keep the refresh token for retry.
@@ -406,21 +416,13 @@ func (c *AuthEmergencyRevokeCmd) Run(ctx context.Context, root *RootFlags) error
 	}
 }
 
-func finishEmergencyRevoke(store *secrets.Store, root *RootFlags, account string, alreadyRevoked bool) error {
-	if err := store.DeleteToken(account); err != nil {
-		return output.WriteError(output.ExitCodeError, "remove_error", err.Error())
-	}
+func finishEmergencyRevoke(store *secrets.Store, account string, alreadyRevoked bool) error {
 	if err := blockAccount(account); err != nil {
 		return err
 	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "auth.emergency_revoke",
-		Account: account,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	if err := store.DeleteToken(account); err != nil {
+		return output.WriteError(output.ExitCodeError, "remove_error", err.Error())
 	}
-
 	return output.WriteJSON(os.Stdout, map[string]any{
 		"revoked":         true,
 		"already_revoked": alreadyRevoked,
@@ -431,20 +433,25 @@ func finishEmergencyRevoke(store *secrets.Store, root *RootFlags, account string
 
 func blockAccount(account string) error {
 	account = normalizeEmail(account)
-	p, err := config.ReadPolicy()
+	if _, err := config.EnsureDir(); err != nil {
+		return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
+	}
+	path, err := config.PolicyPath()
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
 	}
-	// ReadPolicy already stores normalized addresses. Skip the write so a retry
-	// does not duplicate the entry or rewrite policy.json.
-	for _, blocked := range p.BlockedAccounts {
-		if blocked == account {
+	if err := withFileLock(path, func() error {
+		p, err := config.ReadPolicy()
+		if err != nil {
+			return err
+		}
+		if slices.Contains(p.BlockedAccounts, account) {
 			return nil
 		}
-	}
-	if err := config.UpdatePolicy(func(p *config.PolicyFile) error {
-		p.BlockedAccounts = append(p.BlockedAccounts, account)
-		return nil
+		return config.UpdatePolicy(func(p *config.PolicyFile) error {
+			p.BlockedAccounts = append(p.BlockedAccounts, account)
+			return nil
+		})
 	}); err != nil {
 		return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
 	}

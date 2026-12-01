@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kubot64/gog-lite/internal/config"
+	"github.com/kubot64/gog-lite/internal/output"
 )
 
 const (
@@ -29,6 +30,33 @@ type approvalTokenState struct {
 	Action    string `json:"action"`
 	ExpiresAt string `json:"expires_at"`
 	Used      bool   `json:"used"`
+}
+
+type ApprovalFlags struct {
+	ApprovalToken     string `name:"approval-token" help:"One-time approval token for this action."`
+	ApprovalTokenFile string `name:"approval-token-file" help:"Path to a file containing the approval token."`
+}
+
+func configuredApprovalRequired(action string) (bool, error) {
+	required, err := actionRequiresApproval(action)
+	if err != nil {
+		return false, output.WriteError(output.ExitCodeError, "policy_error", err.Error())
+	}
+	return required, nil
+}
+
+func (f ApprovalFlags) consumeIfRequired(required bool, account, action string) error {
+	if !required {
+		return nil
+	}
+	token, err := resolveApprovalTokenInput(f.ApprovalToken, f.ApprovalTokenFile)
+	if err == nil {
+		err = consumeApprovalToken(account, action, token)
+	}
+	if err != nil {
+		return output.WriteError(output.ExitCodePermission, "approval_required", err.Error())
+	}
+	return nil
 }
 
 func redactApprovalToken(token string) string {
@@ -121,7 +149,7 @@ func consumeApprovalToken(account, action, token string) error {
 		if st.Used {
 			return fmt.Errorf("approval token already used")
 		}
-		if st.Account != account || st.Action != action {
+		if st.Account != account || canonicalApprovalAction(st.Action) != canonicalApprovalAction(action) {
 			return fmt.Errorf("approval token does not match account/action")
 		}
 
