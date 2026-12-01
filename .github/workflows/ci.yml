@@ -1467,15 +1467,17 @@ jobs:
             exit 1
           fi
           port=$(tr -d '[:space:]' < "$work/port")
-          PORT="$port" python3 -c '
+          seed_state=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+          PORT="$port" SEED_STATE="$seed_state" python3 -c '
           import json, os
           from datetime import datetime, timezone
           port = os.environ["PORT"]
           directory = os.path.join(os.environ["XDG_CONFIG_HOME"], "gog-lite")
           os.makedirs(directory, mode=0o700, exist_ok=True)
-          path = os.path.join(directory, "oauth-manual-state-foreignportstate.json")
+          state = os.environ["SEED_STATE"]
+          path = os.path.join(directory, "oauth-manual-state-%s.json" % state)
           doc = {
-              "state": "foreignportstate",
+              "state": state,
               "redirect_uri": "http://127.0.0.1:%s/oauth2/callback" % port,
               "scopes": [
                   "email",
@@ -1504,17 +1506,18 @@ jobs:
           [ "$code" -eq 0 ]
           [ ! -s "$err_json" ]
           [ -s "$out_json" ]
-          OUT_JSON="$out_json" PORT="$port" python3 -c '
+          OUT_JSON="$out_json" PORT="$port" SEED_STATE="$seed_state" python3 -c '
           import json, os, urllib.parse
           raw = open(os.environ["OUT_JSON"]).read()
           assert "foreign-secret-body" not in raw
           d = json.loads(raw)
           q = urllib.parse.parse_qs(urllib.parse.urlparse(d["auth_url"]).query)
-          assert q["state"][0] != "foreignportstate", q["state"][0]
+          old_state = os.environ["SEED_STATE"]
+          assert q["state"][0] != old_state, q["state"][0]
           redirect = q["redirect_uri"][0]
           occupied = "http://127.0.0.1:%s/oauth2/callback" % os.environ["PORT"]
           assert redirect != occupied, redirect
-          old = os.path.join(os.environ["XDG_CONFIG_HOME"], "gog-lite", "oauth-manual-state-foreignportstate.json")
+          old = os.path.join(os.environ["XDG_CONFIG_HOME"], "gog-lite", "oauth-manual-state-%s.json" % old_state)
           assert not os.path.exists(old), old
           new = os.path.join(os.environ["XDG_CONFIG_HOME"], "gog-lite", "oauth-manual-state-%s.json" % q["state"][0])
           assert os.path.isfile(new), new
