@@ -35,6 +35,7 @@ type auditEntry struct {
 	Hash      string `json:"hash"`
 }
 
+// Real commands record the attempt before making the protected change.
 func appendAuditLog(path string, entry auditEntry) error {
 	path, err := resolveAuditLogPath(path)
 	if err != nil {
@@ -178,6 +179,9 @@ func writeAuditEntry(path string, entry auditEntry) error {
 	}
 	if _, err := f.Write(append(b, '\n')); err != nil {
 		return fmt.Errorf("write audit log: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync audit log: %w", err)
 	}
 
 	return nil

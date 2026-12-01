@@ -16,6 +16,7 @@ import (
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/option"
 
+	"github.com/kubot64/gog-lite/internal/config"
 	"github.com/kubot64/gog-lite/internal/output"
 )
 
@@ -183,7 +184,7 @@ func TestWriteFileAtomically_NoOverwriteWhenFileExists(t *testing.T) {
 		t.Fatalf("seed file: %v", err)
 	}
 
-	_, err := writeFileAtomically(out, bytes.NewBufferString("new"), false)
+	_, err := writeTestExportFile(out, "", bytes.NewBufferString("new"), false)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -196,7 +197,7 @@ func TestWriteFileAtomically_Overwrite(t *testing.T) {
 		t.Fatalf("seed file: %v", err)
 	}
 
-	written, err := writeFileAtomically(out, bytes.NewBufferString("new-value"), true)
+	written, err := writeTestExportFile(out, "", bytes.NewBufferString("new-value"), true)
 	if err != nil {
 		t.Fatalf("writeFileAtomically: %v", err)
 	}
@@ -253,7 +254,7 @@ func TestWriteFileAtomically_RejectsFinalTargetSymlink(t *testing.T) {
 		t.Skipf("symlink not supported on this environment: %v", err)
 	}
 
-	if _, err := writeFileAtomically(outputPath, bytes.NewBufferString("new-value"), true); err == nil {
+	if _, err := writeTestExportFile(outputPath, "", bytes.NewBufferString("new-value"), true); err == nil {
 		t.Fatal("expected symlinked output path to be rejected")
 	}
 
@@ -283,7 +284,7 @@ func TestWriteFileAtomically_RejectsParentSymlinkWhenUnrestricted(t *testing.T) 
 	}
 
 	outputPath := filepath.Join(linkDir, "export.txt")
-	if _, err := writeFileAtomically(outputPath, bytes.NewBufferString("escaped"), true); err == nil {
+	if _, err := writeTestExportFile(outputPath, "", bytes.NewBufferString("escaped"), true); err == nil {
 		t.Fatal("expected parent symlink to be rejected")
 	}
 
@@ -683,6 +684,38 @@ func TestDocsExport_OutputNotAllowedUsesPermissionExit(t *testing.T) {
 	}
 }
 
+func TestWriteFileAtomicallyUsesNormalizedDestination(t *testing.T) {
+	dir := t.TempDir()
+	sep := string(os.PathSeparator)
+	outputPath := filepath.Join(dir, "unused") + sep + ".." + sep + "report.txt"
+	if _, err := writeTestExportFile(outputPath, dir, bytes.NewBufferString("report"), false); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "report.txt"))
+	if err != nil || string(data) != "report" {
+		t.Fatalf("read normalized destination: %q, %v", data, err)
+	}
+}
+
+func TestDocsExportRejectsApplicationStateDestinations(t *testing.T) {
+	setupFileKeyring(t)
+	dir, err := config.EnsureDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"audit.log", "policy.json"} {
+		cmd := &DocsExportCmd{Account: "owner@example.com", DocID: "doc", Format: "txt", Output: filepath.Join(dir, name), Overwrite: true}
+		for _, preview := range []bool{false, true} {
+			stderr := captureStderr(t, func() {
+				if err := cmd.Run(context.Background(), &RootFlags{DryRun: preview, AllowedOutputDir: dir}); output.ExitCode(err) != output.ExitCodePermission {
+					t.Errorf("preview=%v, destination=%q: want permission denied, got %v", preview, name, err)
+				}
+			})
+			assertErrorCode(t, stderr, "output_not_allowed")
+		}
+	}
+}
+
 func TestDocsExport_DryRunAllowedOutput(t *testing.T) {
 	cfgHome := t.TempDir()
 	t.Setenv("HOME", cfgHome)
@@ -746,4 +779,13 @@ func TestDocsFindReplaceRequiresConfirmation(t *testing.T) {
 	if payload.Code != "find_replace_requires_confirmation" {
 		t.Errorf("code = %q, want %q", payload.Code, "find_replace_requires_confirmation")
 	}
+}
+
+func writeTestExportFile(path, allowedDir string, src *bytes.Buffer, overwrite bool) (int64, error) {
+	destination, name, err := openExportOutput(path, allowedDir)
+	if err != nil {
+		return 0, err
+	}
+	defer destination.Close()
+	return writeFileAtomically(destination, name, src, overwrite)
 }

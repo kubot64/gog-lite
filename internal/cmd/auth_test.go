@@ -742,7 +742,7 @@ func TestEmergencyRevokeCmd_AlreadyBlockedLeavesPolicyUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PolicyPath: %v", err)
 	}
-	raw := []byte("{\n  \"blocked_accounts\": [\"Victim@Example.com\", \"other@example.com\"]\n}\n")
+	raw := []byte("{\n  \"allowed_actions\": [\"auth.emergency_revoke\"],\n  \"blocked_accounts\": [\"Victim@Example.com\", \"other@example.com\"]\n}\n")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatalf("write policy: %v", err)
 	}
@@ -900,7 +900,7 @@ func TestExecute_AuthLoginExchangeOmitsBody(t *testing.T) {
 	const marker = "leak-marker-9f3c2a"
 	const clientSecret = "super-secret-client-secret"
 	const account = "test@example.com"
-	const state = "teststate"
+	const state = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	const authCode = "auth-code-" + marker
 	const redirectURI = "http://127.0.0.1:9/oauth2/callback"
 
@@ -1053,7 +1053,7 @@ func TestExecute_AuthLoginExchangeKeepsOtherErrors(t *testing.T) {
 		"gog-lite", "auth", "login",
 		"--account", "test@example.com",
 		"--services", "gmail",
-		"--auth-url", "http://127.0.0.1:9/oauth2/callback?code=" + marker + "&state=missing-state",
+		"--auth-url", "http://127.0.0.1:9/oauth2/callback?code=" + marker + "&state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 	}
 
 	var runErr error
@@ -1085,7 +1085,7 @@ func TestExecute_AuthLoginUserInfoOmitsBody(t *testing.T) {
 	const marker = "leak-marker-9f3c2a"
 	const clientSecret = "super-secret-client-secret"
 	const account = "test@example.com"
-	const state = "teststate"
+	const state = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	const authCode = "auth-code-" + marker
 	const accessToken = "access-token-" + marker
 	const refreshToken = "refresh-token-" + marker
