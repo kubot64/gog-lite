@@ -247,6 +247,44 @@ func TestApprovalTokenCmd_TargetActionPolicyDenied(t *testing.T) {
 	}
 }
 
+func TestApprovalTokenCmd_LegacyGmailActionUsesDraftPolicy(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	if err := config.WritePolicy(config.PolicyFile{
+		AllowedActions:         []string{"auth.approval_token", "gmail.draft"},
+		RequireApprovalActions: []string{"gmail.send"},
+	}); err != nil {
+		t.Fatalf("WritePolicy: %v", err)
+	}
+
+	cmd := &AuthApprovalTokenCmd{
+		Account: "a@example.com",
+		Action:  "gmail.send",
+		TTL:     "10m",
+	}
+	var runErr error
+	stdout := captureStdout(t, func() {
+		runErr = cmd.Run(context.Background(), &RootFlags{DryRun: true})
+	})
+	if runErr != nil {
+		t.Fatalf("approval token dry-run: %v", runErr)
+	}
+
+	var payload struct {
+		Params struct {
+			Action string `json:"action"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+		t.Fatalf("parse stdout JSON: %v", err)
+	}
+	if payload.Params.Action != cmd.Action {
+		t.Errorf("action = %q, want %q", payload.Params.Action, cmd.Action)
+	}
+}
+
 func TestApprovalTokenCmd_DryRun(t *testing.T) {
 	cfgHome := t.TempDir()
 	t.Setenv("HOME", cfgHome)

@@ -150,6 +150,8 @@ jobs:
           HOME=$(mktemp -d)
           export HOME
           export XDG_CONFIG_HOME="$HOME"
+          export GOG_LITE_KEYRING_BACKEND=file
+          export GOG_LITE_KEYRING_PASSWORD=ci-test-password
           export GOG_LITE_CLIENT_ID=dummy-id
           export GOG_LITE_CLIENT_SECRET=dummy-secret
           out_json=$(mktemp)
@@ -283,6 +285,8 @@ jobs:
           HOME=$(mktemp -d)
           export HOME
           export XDG_CONFIG_HOME="$HOME"
+          export GOG_LITE_KEYRING_BACKEND=file
+          export GOG_LITE_KEYRING_PASSWORD=ci-test-password
           err_json=$(mktemp)
           /tmp/gog-lite calendar delete --account test@example.com --event-id x --confirm-delete 2>"$err_json" && code=0 || code=$?
           echo "exit code: $code"

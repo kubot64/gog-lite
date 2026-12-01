@@ -199,6 +199,7 @@ gog-lite --help
 
 - `auth approval-token` は `ACTION` が policy で許可され、かつ承認必須（既定に `require_approval_actions` を足し、`exempt_approval_actions` で外した既定を除いた集合。両方にあるときは承認必須）である場合のみ発行される。
 - `auth approval-token` の実行自体も `allowed_actions` の対象（`auth.approval_token`）。`allowed_actions` を設定している環境では明示的に追加が必要。
+- `gmail send` の承認トークンは `--action gmail.draft` で発行する。従来の `--action gmail.send` も指定でき、どちらも `allowed_actions` の `gmail.draft` で許可を判定する。
 - `auth approval-token` は `--dry-run` に対応し、実トークンを発行せず検証できる。
 - `auth approval-token` はデフォルトで `token_file` と `token_redacted` を返し、フルトークンは stdout に出さない。互換目的でフルトークンが必要な場合のみ `--reveal-token` を使う。
 - `token_file` は設定ディレクトリの `approvals/issued/<SHA-256>.token`（権限 0600）に置かれる。トークンの使用に成功すると、`--approval-token` と `--approval-token-file` のどちらで渡した場合もこのファイルは削除される。使用済み・期限切れ・状態ファイルのないトークンのファイルは、次に `auth approval-token` を実行したときに削除される。`approvals/issued/` の外にあるファイルは削除しない。

@@ -281,7 +281,7 @@ func (c *AuthApprovalTokenCmd) Run(_ context.Context, root *RootFlags) error {
 	if err := enforceActionPolicy(account, "auth.approval_token"); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
-	if err := enforceActionPolicy(account, action); err != nil {
+	if err := enforceActionPolicy(account, canonicalApprovalAction(action)); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
 
