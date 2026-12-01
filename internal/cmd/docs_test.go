@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -217,12 +218,12 @@ func TestWriteFileAtomically_Overwrite(t *testing.T) {
 func TestEnsureWithinAllowedOutputDir(t *testing.T) {
 	base := t.TempDir()
 	okPath := filepath.Join(base, "sub", "out.txt")
-	if err := ensureWithinAllowedOutputDir(okPath, base); err != nil {
+	if _, err := checkExportOutput(okPath, base); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
 	badPath := filepath.Join(t.TempDir(), "other.txt")
-	if err := ensureWithinAllowedOutputDir(badPath, base); err == nil {
+	if _, err := checkExportOutput(badPath, base); err == nil {
 		t.Fatal("expected error for path outside allowed dir")
 	}
 }
@@ -236,7 +237,7 @@ func TestEnsureWithinAllowedOutputDir_RejectsSymlinkEscape(t *testing.T) {
 	}
 
 	escapedPath := filepath.Join(linkPath, "out.txt")
-	if err := ensureWithinAllowedOutputDir(escapedPath, base); err == nil {
+	if _, err := checkExportOutput(escapedPath, base); err == nil {
 		t.Fatal("expected symlink escape path to be rejected")
 	}
 }
@@ -697,6 +698,28 @@ func TestWriteFileAtomicallyUsesNormalizedDestination(t *testing.T) {
 	}
 }
 
+func TestDocsExportRejectsReplaceableAllowedRoot(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("uses Unix directory permissions")
+	}
+	setupFileKeyring(t)
+	shared := t.TempDir()
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	allowed := filepath.Join(shared, "exports")
+	if err := os.Mkdir(allowed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &DocsExportCmd{Account: "owner@example.com", DocID: "doc", Format: "txt", Output: filepath.Join(allowed, "report.txt")}
+	stderr := captureStderr(t, func() {
+		if err := cmd.Run(context.Background(), &RootFlags{DryRun: true, AllowedOutputDir: allowed}); output.ExitCode(err) != output.ExitCodePermission {
+			t.Errorf("a parent that permits replacing the allowed root must be denied: %v", err)
+		}
+	})
+	assertErrorCode(t, stderr, "output_not_allowed")
+}
+
 func TestDocsExportRejectsApplicationStateDestinations(t *testing.T) {
 	setupFileKeyring(t)
 	dir, err := config.EnsureDir()
@@ -782,10 +805,14 @@ func TestDocsFindReplaceRequiresConfirmation(t *testing.T) {
 }
 
 func writeTestExportFile(path, allowedDir string, src *bytes.Buffer, overwrite bool) (int64, error) {
-	destination, name, err := openExportOutput(path, allowedDir)
+	export, err := checkExportOutput(path, allowedDir)
+	if err != nil {
+		return 0, err
+	}
+	destination, err := export.openParent(true)
 	if err != nil {
 		return 0, err
 	}
 	defer destination.Close()
-	return writeFileAtomically(destination, name, src, overwrite)
+	return writeFileAtomically(destination.Root, filepath.Base(export.path), src, overwrite)
 }

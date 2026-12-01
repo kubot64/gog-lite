@@ -155,7 +155,7 @@ jobs:
           out_json=$(mktemp)
           err_json=$(mktemp)
           /tmp/gog-lite auth login --account test@example.com --services gmail \
-            --auth-url "http://127.0.0.1:9/oauth2/callback?code=leak-marker-9f3c2a&state=missing-state" \
+            --auth-url "http://127.0.0.1:9/oauth2/callback?code=leak-marker-9f3c2a&state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
             >"$out_json" 2>"$err_json" && code=0 || code=$?
           echo "exit code: $code"
           cat "$err_json"
@@ -652,8 +652,8 @@ jobs:
           import json
           lines = [json.loads(line) for line in open('$audit') if line.strip()]
           assert len(lines) == 2, lines
-          assert lines[0]['hash_alg'] == 'hmac-sha256', lines[0]
-          assert lines[1]['hash_alg'] == 'hmac-sha256', lines[1]
+          assert lines[0]['hash_alg'] == 'hmac-sha256-v2', lines[0]
+          assert lines[1]['hash_alg'] == 'hmac-sha256-v2', lines[1]
           assert 'prev_hash' not in lines[0], lines[0]
           assert lines[1]['prev_hash'] == lines[0]['hash'], lines
           assert lines[0]['action'] == 'calendar.delete', lines[0]

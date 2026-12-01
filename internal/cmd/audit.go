@@ -18,7 +18,8 @@ import (
 
 const (
 	auditHashAlgLegacy = "sha256"
-	auditHashAlgHMAC   = "hmac-sha256"
+	auditHashAlgHMACV1 = "hmac-sha256"
+	auditHashAlgHMAC   = "hmac-sha256-v2"
 	auditHMACKeyName   = "audit-hmac-key"
 	auditHMACKeySize   = 32
 	auditTailKeyPrefix = "audit-tail:"
@@ -156,9 +157,12 @@ func readAuditEntries(path string) ([]auditEntry, error) {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			return nil, fmt.Errorf("decode audit log line %d: %w", i+1, err)
 		}
-		entry.Hash = strings.TrimSpace(entry.Hash)
-		entry.PrevHash = strings.TrimSpace(entry.PrevHash)
-		entry.HashAlg = strings.TrimSpace(entry.HashAlg)
+		// Audit records are emitted in one canonical form. Reject duplicate or
+		// aliased member names that another JSON reader could interpret differently.
+		encoded, err := json.Marshal(entry)
+		if err != nil || string(encoded) != line {
+			return nil, fmt.Errorf("noncanonical audit record at line %d; use a new --audit-log path", i+1)
+		}
 		entries = append(entries, entry)
 	}
 
@@ -215,7 +219,7 @@ func validateAuditChain(entries []auditEntry, key []byte, tip string) error {
 }
 
 func validateAuditEntries(entries []auditEntry, key []byte) error {
-	seenHMAC := false
+	previousAlg := auditHashAlgLegacy
 	prev := ""
 	for i, entry := range entries {
 		if !hashEqual(entry.PrevHash, prev) {
@@ -226,8 +230,11 @@ func validateAuditEntries(entries []auditEntry, key []byte) error {
 		if alg == "" {
 			alg = auditHashAlgLegacy
 		}
-		if seenHMAC && alg != auditHashAlgHMAC {
+		if previousAlg != auditHashAlgLegacy && alg == auditHashAlgLegacy {
 			return fmt.Errorf("audit log legacy hash after hmac at entry %d", i+1)
+		}
+		if previousAlg == auditHashAlgHMAC && alg == auditHashAlgHMACV1 {
+			return fmt.Errorf("audit log hmac version downgrade at entry %d", i+1)
 		}
 
 		want, err := expectedAuditHash(entry, alg, key)
@@ -237,9 +244,7 @@ func validateAuditEntries(entries []auditEntry, key []byte) error {
 		if !hashEqual(want, entry.Hash) {
 			return fmt.Errorf("audit log hash mismatch at entry %d", i+1)
 		}
-		if alg == auditHashAlgHMAC {
-			seenHMAC = true
-		}
+		previousAlg = alg
 		prev = entry.Hash
 	}
 
@@ -247,12 +252,21 @@ func validateAuditEntries(entries []auditEntry, key []byte) error {
 }
 
 func expectedAuditHash(entry auditEntry, alg string, key []byte) (string, error) {
+	if alg == auditHashAlgLegacy || alg == auditHashAlgHMACV1 {
+		// Six fields have exactly five separators when their boundaries are unambiguous.
+		if strings.Count(legacyAuditMaterial(entry), "|") != 5 {
+			return "", fmt.Errorf("ambiguous legacy audit record; use a new --audit-log path")
+		}
+	}
 	switch alg {
 	case auditHashAlgLegacy:
 		return computeAuditHash(entry), nil
-	case auditHashAlgHMAC:
+	case auditHashAlgHMACV1, auditHashAlgHMAC:
 		if len(key) != auditHMACKeySize {
 			return "", fmt.Errorf("audit hmac key is unavailable")
+		}
+		if alg == auditHashAlgHMACV1 {
+			return computeAuditMAC([]byte(legacyAuditMaterial(entry)), key), nil
 		}
 
 		return computeHMACAuditHash(entry, key), nil
@@ -261,7 +275,7 @@ func expectedAuditHash(entry auditEntry, alg string, key []byte) (string, error)
 	}
 }
 
-func canonicalAuditMaterial(entry auditEntry) string {
+func legacyAuditMaterial(entry auditEntry) string {
 	return strings.Join([]string{
 		entry.Timestamp,
 		entry.Action,
@@ -273,14 +287,24 @@ func canonicalAuditMaterial(entry auditEntry) string {
 }
 
 func computeAuditHash(entry auditEntry) string {
-	sum := sha256.Sum256([]byte(canonicalAuditMaterial(entry)))
+	sum := sha256.Sum256([]byte(legacyAuditMaterial(entry)))
 
 	return hex.EncodeToString(sum[:])
 }
 
 func computeHMACAuditHash(entry auditEntry, key []byte) string {
+	// Use the same JSON string encoding as the JSONL record so field boundaries
+	// and invalid UTF-8 normalization also agree when the record is read back.
+	material, _ := json.Marshal([]any{
+		auditHashAlgHMAC, entry.Timestamp, entry.Action, entry.Account,
+		entry.Target, entry.DryRun, entry.PrevHash,
+	})
+	return computeAuditMAC(material, key)
+}
+
+func computeAuditMAC(material, key []byte) string {
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(canonicalAuditMaterial(entry)))
+	_, _ = mac.Write(material)
 
 	return hex.EncodeToString(mac.Sum(nil))
 }

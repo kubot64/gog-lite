@@ -38,7 +38,7 @@ AI や自動化が安定して依存してよい契約は次の通り。
 - `sheets update` は `--confirm-write` と、既定では `--approval-token` を要求する。`--dry-run` ではどちらも不要
 - `docs write --replace` は `--confirm-replace` と、既定では `--approval-token` を要求する。`--dry-run` ではどちらも不要で、API は呼ばない
 - `--audit-log` と `--allowed-output-dir` は安全制御として扱う
-- 監査ログの新規行は `hash_alg` が `hmac-sha256`。`hash_alg` の無い既存行は SHA-256 のまま読む
+- 監査ログの新規行は `hash_alg` が `hmac-sha256-v2`。旧形式は、元の JSONL 形式を保ちフィールドの境界が一意な場合に読み継げる
 - 監査ログの追記には keyring が必要。失敗時の code は `audit_error`（終了コード 1）
 - 承認トークンの消費、書き込みレート制限の更新、監査ログの追記は、対象ごとのファイルロックの中で行う。ロックは保持しているプロセスが終了するまで有効である。終了したプロセスのロックを複数が同時に取ろうとしても、取得できるのは一つ。5 秒以内に取れないとき、監査ログは `audit_error`（終了コード 1）、レート制限の更新は `rate_limited`（終了コード 1）、承認トークンの消費は `approval_required`（終了コード 4）。`error` には `acquire lock` と `timeout` が入る。この失敗では承認トークンは消費しない
 - ファイルバックエンドでは `GOG_LITE_KEYRING_PASSWORD` が必須。`GOG_LITE_KEYRING_BACKEND=file` のときと、Linux でセッションバスが無いときの自動選択のどちらも同じ。未設定・空・空白のみは `keyring_error`（終了コード 1）。パスワードはプロンプトしない。セッションバスは `DBUS_SESSION_BUS_ADDRESS` か `/run/user/<uid>/bus` があるとあるものとして扱う
@@ -52,7 +52,7 @@ AI や自動化が安定して依存してよい契約は次の通り。
 - `--approval-token`: 承認必須アクションで使う。既定の対象は `calendar.delete`、`docs.write.replace`、`docs.find_replace`、`sheets.update`、`slides.write`。`require_approval_actions` はこれに追加し、`exempt_approval_actions` は既定から外す。両方に書いたアクションは承認必須のまま。新しく発行するトークンは `-` で始まらないので、空白区切りで渡せる。`-` で始まる未使用トークンは有効で、`--approval-token=TOKEN` の形で渡す
 - 書き込み系コマンド（calendar の作成・更新・削除、docs の作成・書き込み・置換・export、sheets の update・append、slides write）は action ごとに 1 分あたり 30 回まで。超過時の code は `rate_limited`。`--dry-run` は回数に含めない。`gmail.send` は 1 分あたり 20 回
 - 承認トークンはレート制限を通過したあとに消費する。`rate_limited` のときはトークンは残る
-- `--audit-log`: 書き込み操作を JSONL で記録する。省略時は設定ディレクトリの `audit.log`。追記はファイルロックの中で行い、新規行の `hash` は keyring の HMAC-SHA256（`hash_alg=hmac-sha256`）。末尾ハッシュも keyring に残す。`hash_alg` の無い行は従来の SHA-256 として検証する。ロックは保持しているプロセスが終了するまで有効である。終了したプロセスのロックを複数が同時に取ろうとしても、取得できるのは一つ。5 秒以内に取れないときは `audit_error`
+- `--audit-log`: 書き込み操作を JSONL で記録する。省略時は設定ディレクトリの `audit.log`。新規行はフィールドを JSON 配列として HMAC-SHA256 で認証する（`hash_alg=hmac-sha256-v2`）。末尾ハッシュは keyring に残し、追記はファイルロックで排他する。フィールドの境界を検証できない旧形式や、書式を変更した JSONL には追記しない。この場合は設定ディレクトリ内の新しいログパスを指定する。ロックを 5 秒以内に取れないときは `audit_error`
 - `--allowed-output-dir`: エクスポートなどのファイル出力先を制限する。外への出力は `output_not_allowed`（終了コード 4）。`--dry-run` でも同じ
 
 ## 実行ポリシー（policy.json）
@@ -212,7 +212,9 @@ gog-lite --help
 - 正規化したアドレスがすでに `blocked_accounts` にあるときは追加しない。再実行しても policy の内容は変わらない。
 - `--dry-run` は失効リクエストを送らず、ローカル削除もブロックもしない。確認用 JSON と監査ログだけを返す。終了コードは 0。
 - `auth remove` はローカルのトークン削除だけで、Google 側の失効はしない。
+- 許可リストが有効な場合、OAuth ログインの両ステップには `auth.login` が必要。ブロック済みのアカウントはログインできない。
 - 許可リストが有効なときは、それぞれ `auth.remove` と `auth.emergency_revoke` を `allowed_actions` に追加する。許可された管理操作はブロック済みのアカウントにも実行できる。
+- OAuth リダイレクト URL の形式が不正な場合は `auth_exchange_error` と固定文 `invalid redirect URL` を返す。
 - `auth login` と `auth remove` の `--dry-run` は確認用 JSON と監査ログを返し、認証状態を変更しない。
 - `auth login` の userinfo 取得は 30 秒で打ち切る。時間切れの code は `auth_exchange_error`（終了コード 1）。
 - `auth login` のステップ 1 を 10 分以内に再実行すると、同じスコープの状態を使い回す。Linux と macOS で使い回すのは、保存したポートで保持プロセスが案内ページを返したときだけである。別プロセスがポートを占有しているときは、その状態を削除し、新しい `auth_url` を返す。前回と違うときは、新しい URL を開く。Windows ではポートを保持しない。空いているときだけ同じ状態を使い回し、別プロセスが使っているときは新しい `auth_url` を返す。案内ページは開かないので、アドレスバーの URL をコピーする。
@@ -447,6 +449,8 @@ echo "初期内容" | gog-lite docs create --account EMAIL --title "新規ドキ
 
 `--allowed-output-dir` の外は `output_not_allowed`（終了コード 4）。`--dry-run` でも同じで、API は呼ばない。
 
+制限付きエクスポートは、出力ディレクトリまでの各階層を確認する。Linux と macOS では現在のユーザーまたは root が所有し、他のユーザーが変更できない階層を使う。`/tmp` のように sticky bit で保護された共有ディレクトリは使える。macOS では変更権限を付与する ACL がある階層を拒否する。Windows では許可ディレクトリと同じ表記で出力先を指定する。出力先までのディレクトリ名はエクスポート完了まで固定する。
+
 gog-lite の設定ディレクトリへのエクスポートも拒否する。既定では、出力先を原子的に確定するためハードリンク対応のファイルシステムが必要。`--overwrite` を指定すると既存ファイルの置換を許可する。
 
 ```bash
@@ -462,6 +466,8 @@ gog-lite docs export --account EMAIL --doc-id DOC_ID --format pdf|docx|txt|odt|h
 既存内容への挿入、または `--replace` による全置換。
 
 `--replace` の本実行には `--confirm-replace` が必要。`docs.write.replace` は既定の承認必須アクションなので、`exempt_approval_actions` に含めていない限り `--approval-token` も必要。`--dry-run` では確認フラグも承認トークンも不要で、API は呼ばない。
+
+許可リストが有効な場合、通常書き込みには `docs.write`、全置換には `docs.write.replace` が必要。承認を免除した場合も、それぞれのアクションの許可が必要。
 
 ```bash
 gog-lite --dry-run docs write --account EMAIL --doc-id DOC_ID --content "新しい内容" --replace

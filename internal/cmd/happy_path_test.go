@@ -37,6 +37,9 @@ func TestAuthLoginCmd_TwoStepHappyPath(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	t.Setenv("GOG_LITE_KEYRING_BACKEND", "file")
 	t.Setenv("GOG_LITE_KEYRING_PASSWORD", "test-password")
+	if err := config.WritePolicy(config.PolicyFile{AllowedActions: []string{"auth.login"}}); err != nil {
+		t.Fatal(err)
+	}
 
 	restoreDeps := setCommandDepsForTest(func(d *commandDeps) {
 		d.readCredentials = func() (config.ClientCredentials, error) {
