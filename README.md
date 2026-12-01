@@ -44,7 +44,7 @@ Gmail、Calendar、Docs、Sheets、Slides の書き込みでは、設定で追�
 
 この例では `gmail send` に `auth approval-token --action gmail.draft` で発行したトークンを渡す。`gmail.send` として設定・発行した承認トークンも使える。`slides write` は `--confirm-write` を指定して実行する。`calendar.delete` など残りの既定は承認必須のまま。
 
-`allowed_actions` が空でない場合、認証情報の削除には `auth.remove`、緊急失効には `auth.emergency_revoke` の許可が必要。許可された管理操作は `blocked_accounts` にあるアカウントにも実行できる。
+`allowed_actions` が空でない場合、OAuth ログインに `auth.login`、認証情報の削除に `auth.remove`、緊急失効に `auth.emergency_revoke` の許可が必要。OAuth ログインは `blocked_accounts` も確認する。許可された削除と緊急失効はブロック済みアカウントにも実行できる。Docs の通常書き込みは `docs.write`、`--replace` は `docs.write.replace` の許可で実行する。
 
 ## インストール
 
@@ -463,12 +463,12 @@ macOS では上記2値を Keychain に保存しておけば、環境変数未設
 | `target` | 対象 ID。無いときは省略 |
 | `dry_run` | dry-run なら `true` |
 | `prev_hash` | 直前の行の `hash`。先頭行では省略 |
-| `hash_alg` | 新規行は `hmac-sha256`。それ以前の行では省略され、SHA-256 |
+| `hash_alg` | 新規行は `hmac-sha256-v2`。旧形式は `hmac-sha256` または省略（SHA-256） |
 | `hash` | この行のハッシュ |
 
-`hash` の材料は `timestamp|action|account|target|dry_run|prev_hash`。新規行はこの文字列の HMAC-SHA256 で、鍵は keyring の `audit-hmac-key`。同じ keyring に、ログパスごとの末尾ハッシュも残す。鍵も末尾ハッシュもログファイルには書かない。追記はファイルロックの中で読み書きする。ロックはそのプロセスが終了するまで有効である。終了したプロセスのロックを複数が同時に取ろうとしても、取得できるのは一つ。5 秒以内に取れないときは `audit_error`（終了コード 1）になる。
+新規行の HMAC-SHA256 は、`hash_alg`、`timestamp`、`action`、`account`、`target`、`dry_run`、`prev_hash` をこの順に並べた JSON 配列を認証する。鍵は keyring の `audit-hmac-key`。同じ keyring にログパスごとの末尾ハッシュを残す。追記はファイルロックで排他する。5 秒以内に取れないときは `audit_error`（終了コード 1）になる。
 
-`hash_alg` の無い既存行は SHA-256 のまま検証でき、新しい行はその末尾ハッシュを `prev_hash` にしてつながる。SHA-256 だけのファイルは、この版で最初に追記したときに末尾が keyring へ固定される。それより前にファイルだけを書き換えてチェーンを作り直した痕跡は、その初回追記では検知できない。初回追記のあと、末尾ハッシュがログの最後の行ともその 1 つ前とも一致しない追記は `audit_error` になる。末尾の更新が 1 行だけ遅れた状態は、追記の直後にプロセスが落ちたものとして次の追記で受け入れる。`audit-hmac-key` を消すと、既存の HMAC 行は検証できなくなる。
+旧形式は元の区切り文字方式で検証し、新しい行を末尾に連結する。旧形式のフィールドに `|` があり境界を検証できない場合や、JSONL 行が gog-lite の出力形式から変更されている場合は追記を拒否する。そのときは旧ログを保管し、`--audit-log` で設定ディレクトリ内の新しいパスを指定する。SHA-256 だけの履歴は、keyring に末尾を記録する前の改変を検証できない。追記後は末尾ハッシュを照合し、追記直後の異常終了に備えて 1 行分の遅れを受け入れる。`audit-hmac-key` を消すと、既存の HMAC 行は検証できなくなる。
 
 ## 対応サービスと必要スコープ
 

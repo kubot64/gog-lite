@@ -40,6 +40,9 @@ type AuthLoginCmd struct {
 
 func (c *AuthLoginCmd) Run(ctx context.Context, root *RootFlags) error {
 	account := normalizeEmail(c.Account)
+	if err := enforceActionPolicy(account, "auth.login"); err != nil {
+		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
+	}
 	services, err := parseServices(c.Services)
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "invalid_services", err.Error())

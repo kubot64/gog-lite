@@ -380,11 +380,11 @@ func buildAuthURL(creds config.ClientCredentials, redirectURI, state, verifier s
 func parseRedirectURL(rawURL string) (code, state, redirectURI string, err error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return "", "", "", fmt.Errorf("parse redirect url: %w", err)
+		return "", "", "", errInvalidRedirectURL
 	}
 
 	if parsed.Scheme == "" || parsed.Host == "" {
-		return "", "", "", fmt.Errorf("parse redirect url: %w", errInvalidRedirectURL)
+		return "", "", "", errInvalidRedirectURL
 	}
 
 	path := parsed.EscapedPath()

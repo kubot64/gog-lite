@@ -67,6 +67,76 @@ func TestConfiguredWorkspaceApproval(t *testing.T) {
 	}
 }
 
+func TestDocsReplaceRequiresItsOwnActionPermission(t *testing.T) {
+	setupFileKeyring(t)
+	policy := config.PolicyFile{
+		AllowedActions:        []string{"docs.write"},
+		ExemptApprovalActions: []string{"docs.write.replace"},
+	}
+	if err := config.WritePolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &DocsWriteCmd{Account: "owner@example.com", DocID: "doc", Replace: true, ConfirmReplace: true}
+	for _, dryRun := range []bool{false, true} {
+		stderr := captureStderr(t, func() {
+			if err := cmd.Run(context.Background(), &RootFlags{DryRun: dryRun}); output.ExitCode(err) != output.ExitCodePermission {
+				t.Errorf("dry_run=%v: want policy_denied, got %v", dryRun, err)
+			}
+		})
+		assertErrorCode(t, stderr, "policy_denied")
+	}
+	policy.AllowedActions = []string{"docs.write.replace"}
+	if err := config.WritePolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	_ = captureStdout(t, func() {
+		if err := cmd.Run(context.Background(), &RootFlags{DryRun: true}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestAuthLoginChecksActionPolicyBeforeOAuth(t *testing.T) {
+	setupFileKeyring(t)
+	if err := config.WritePolicy(config.PolicyFile{AllowedActions: []string{"gmail.search"}}); err != nil {
+		t.Fatal(err)
+	}
+	restore := setCommandDepsForTest(func(d *commandDeps) {
+		d.readCredentials = func() (config.ClientCredentials, error) {
+			t.Error("denied login reached credential lookup")
+			return config.ClientCredentials{}, errors.New("unexpected credential lookup")
+		}
+	})
+	t.Cleanup(restore)
+	for _, input := range []string{"", "http://127.0.0.1:1234/oauth2/callback"} {
+		cmd := &AuthLoginCmd{Account: "owner@example.com", Services: "gmail", AuthURL: input}
+		stderr := captureStderr(t, func() {
+			if err := cmd.Run(context.Background(), &RootFlags{}); output.ExitCode(err) != output.ExitCodePermission {
+				t.Errorf("want policy_denied, got %v", err)
+			}
+		})
+		assertErrorCode(t, stderr, "policy_denied")
+	}
+}
+
+func TestAuthLoginRedactsMalformedRedirect(t *testing.T) {
+	setupFileKeyring(t)
+	cmd := &AuthLoginCmd{
+		Account: "owner@example.com", Services: "gmail",
+		AuthURL: "http://127.0.0.1:1234/%zz?code=example-code&state=example-state",
+	}
+	stderr := captureStderr(t, func() {
+		if err := cmd.Run(context.Background(), &RootFlags{}); output.ExitCode(err) != output.ExitCodeError {
+			t.Errorf("want an exchange error, got %v", err)
+		}
+	})
+	assertErrorCode(t, stderr, "auth_exchange_error")
+	var diagnostic struct{ Error string }
+	if err := json.Unmarshal([]byte(stderr), &diagnostic); err != nil || diagnostic.Error != "invalid redirect URL" {
+		t.Fatalf("want fixed invalid redirect diagnostic, got %q (%v)", diagnostic.Error, err)
+	}
+}
+
 func TestGmailDraftRequiresAuditBeforeWrite(t *testing.T) {
 	setupFileKeyring(t)
 	var requests atomic.Int32

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -224,10 +223,8 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 	if err := enforceActionPolicy(c.Account, "docs.export"); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
-	if err := ensureWithinAllowedOutputDir(c.Output, root.AllowedOutputDir); err != nil {
-		return output.WriteError(output.ExitCodePermission, "output_not_allowed", err.Error())
-	}
-	if err := ensureExportOutsideConfigDir(c.Output); err != nil {
+	export, err := checkExportOutput(c.Output, root.AllowedOutputDir)
+	if err != nil {
 		return output.WriteError(output.ExitCodePermission, "output_not_allowed", err.Error())
 	}
 
@@ -238,9 +235,6 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 	}
 
 	dryRun := root.DryRun
-	if err := rejectOutputPathSymlinks(c.Output); err != nil {
-		return output.WriteError(output.ExitCodeError, "output_not_allowed", err.Error())
-	}
 	required, err := configuredApprovalRequired("docs.export")
 	if err != nil {
 		return err
@@ -286,7 +280,10 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 		return docsAuthError(err)
 	}
 
-	destination, name, err := openExportOutput(c.Output, root.AllowedOutputDir)
+	destination, err := export.openParent(true)
+	if errors.Is(err, errExportPathDenied) {
+		return output.WriteError(output.ExitCodePermission, "output_not_allowed", err.Error())
+	}
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "file_write_error", fmt.Sprintf("open output directory: %v", err))
 	}
@@ -299,7 +296,7 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 
 	defer resp.Body.Close()
 
-	written, err := writeFileAtomically(destination, name, resp.Body, c.Overwrite)
+	written, err := writeFileAtomically(destination.Root, filepath.Base(export.path), resp.Body, c.Overwrite)
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "file_write_error", fmt.Sprintf("write output file: %v", err))
 	}
@@ -326,7 +323,11 @@ type DocsWriteCmd struct {
 }
 
 func (c *DocsWriteCmd) Run(ctx context.Context, root *RootFlags) error {
-	if err := enforceActionPolicy(c.Account, "docs.write"); err != nil {
+	action := "docs.write"
+	if c.Replace {
+		action = "docs.write.replace"
+	}
+	if err := enforceActionPolicy(c.Account, action); err != nil {
 		return output.WriteError(output.ExitCodePermission, "policy_denied", err.Error())
 	}
 
@@ -607,76 +608,6 @@ func docBodyLength(doc *docs.Document) int64 {
 	return last.EndIndex
 }
 
-func openExportOutput(outputPath, allowedDir string) (*os.Root, string, error) {
-	if strings.TrimSpace(outputPath) == "" {
-		return nil, "", fmt.Errorf("output path is empty")
-	}
-	absolute, err := filepath.Abs(outputPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve output path: %w", err)
-	}
-	if err := rejectOutputPathSymlinks(absolute); err != nil {
-		return nil, "", err
-	}
-
-	if allowedDir = strings.TrimSpace(allowedDir); allowedDir == "" {
-		allowedDir = filepath.Dir(absolute)
-	}
-	anchor, err := resolvePathForContainment(allowedDir)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve allowed output dir: %w", err)
-	}
-	resolved, err := resolvePathForContainment(absolute)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve output path: %w", err)
-	}
-	name, err := filepath.Rel(anchor, resolved)
-	if err != nil || !filepath.IsLocal(name) || name == "." {
-		return nil, "", fmt.Errorf("output file must be under %s", anchor)
-	}
-
-	if err := os.MkdirAll(anchor, 0o700); err != nil {
-		return nil, "", fmt.Errorf("ensure output dir: %w", err)
-	}
-	anchorInfo, err := os.Lstat(anchor)
-	if err != nil || !anchorInfo.IsDir() {
-		return nil, "", fmt.Errorf("allowed output directory is unavailable: %s", anchor)
-	}
-	root, err := os.OpenRoot(anchor)
-	if err != nil {
-		return nil, "", fmt.Errorf("open output dir: %w", err)
-	}
-	defer root.Close()
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(anchorInfo, opened) {
-		return nil, "", fmt.Errorf("allowed output directory changed while opening it")
-	}
-
-	dir := filepath.Dir(name)
-	if err := root.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", fmt.Errorf("ensure output dir: %w", err)
-	}
-	destination, err := root.OpenRoot(dir)
-	if err != nil {
-		return nil, "", fmt.Errorf("open destination directory: %w", err)
-	}
-	if err := rejectOutputPathSymlinks(absolute); err != nil {
-		_ = destination.Close()
-		return nil, "", err
-	}
-	if err := ensureExportOutsideConfigDir(resolved); err != nil {
-		_ = destination.Close()
-		return nil, "", err
-	}
-	expected, err := os.Stat(filepath.Dir(resolved))
-	opened, statErr := destination.Stat(".")
-	if err != nil || statErr != nil || !os.SameFile(expected, opened) {
-		_ = destination.Close()
-		return nil, "", fmt.Errorf("destination directory changed while opening it")
-	}
-	return destination, filepath.Base(name), nil
-}
-
 func writeFileAtomically(root *os.Root, name string, src io.Reader, overwrite bool) (int64, error) {
 	if !overwrite {
 		if _, err := root.Lstat(name); err == nil {
@@ -722,66 +653,6 @@ func writeFileAtomically(root *os.Root, name string, src io.Reader, overwrite bo
 	}
 
 	return written, nil
-}
-
-func rejectOutputPathSymlinks(outputPath string) error {
-	absPath, err := filepath.Abs(outputPath)
-	if err != nil {
-		return fmt.Errorf("resolve output path: %w", err)
-	}
-
-	current := absPath
-	for {
-		info, err := os.Lstat(current)
-		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				if runtime.GOOS == "darwin" && isDarwinSystemPathAlias(current) {
-					// macOS exposes common roots like /var as symlinks to /private/var.
-				} else {
-					return fmt.Errorf("output path must not use symlinks")
-				}
-			}
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("stat output path: %w", err)
-		}
-
-		parent := filepath.Dir(current)
-		if parent == current {
-			return nil
-		}
-		current = parent
-	}
-}
-
-func isDarwinSystemPathAlias(path string) bool {
-	switch filepath.Clean(path) {
-	case "/var", "/tmp", "/etc":
-		return true
-	default:
-		return false
-	}
-}
-
-func ensureWithinAllowedOutputDir(outputPath, allowedDir string) error {
-	allowedDir = strings.TrimSpace(allowedDir)
-	if allowedDir == "" {
-		return nil
-	}
-
-	outResolved, err := resolvePathForContainment(outputPath)
-	if err != nil {
-		return fmt.Errorf("resolve output path: %w", err)
-	}
-	allowedResolved, err := resolvePathForContainment(allowedDir)
-	if err != nil {
-		return fmt.Errorf("resolve allowed output dir: %w", err)
-	}
-	name, err := filepath.Rel(allowedResolved, outResolved)
-	if err != nil || !filepath.IsLocal(name) || name == "." {
-		return fmt.Errorf("output path must be under %s", allowedResolved)
-	}
-
-	return nil
 }
 
 func ensureExportOutsideConfigDir(outputPath string) error {
