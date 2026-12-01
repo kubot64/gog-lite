@@ -451,7 +451,7 @@ echo "初期内容" | gog-lite docs create --account EMAIL --title "新規ドキ
 
 制限付きエクスポートは、出力ディレクトリまでの各階層を確認する。Linux と macOS では現在のユーザーまたは root が所有し、他のユーザーが変更できない階層を使う。`/tmp` のように sticky bit で保護された共有ディレクトリは使える。macOS では変更権限を付与する ACL がある階層を拒否する。Windows では許可ディレクトリと同じ表記で出力先を指定する。出力先までのディレクトリ名はエクスポート完了まで固定する。
 
-gog-lite の設定ディレクトリへのエクスポートも拒否する。既定では、出力先を原子的に確定するためハードリンク対応のファイルシステムが必要。`--overwrite` を指定すると既存ファイルの置換を許可する。
+gog-lite の設定ディレクトリへのエクスポートも拒否する。Windows の制限付きエクスポートは一時ファイルを確定まで固定し、開いているハンドルで名前を変更する。それ以外の環境で上書きせず原子的に確定するには、ハードリンク対応のファイルシステムが必要。`--overwrite` を指定すると既存ファイルの置換を許可する。
 
 ```bash
 gog-lite docs export --account EMAIL --doc-id DOC_ID --format pdf|docx|txt|odt|html --output PATH [--overwrite]

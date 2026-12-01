@@ -814,5 +814,5 @@ func writeTestExportFile(path, allowedDir string, src *bytes.Buffer, overwrite b
 		return 0, err
 	}
 	defer destination.Close()
-	return writeFileAtomically(destination.Root, filepath.Base(export.path), src, overwrite)
+	return writeFileAtomically(destination, filepath.Base(export.path), src, overwrite)
 }
