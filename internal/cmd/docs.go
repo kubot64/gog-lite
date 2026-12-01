@@ -296,7 +296,7 @@ func (c *DocsExportCmd) Run(ctx context.Context, root *RootFlags) error {
 
 	defer resp.Body.Close()
 
-	written, err := writeFileAtomically(destination.Root, filepath.Base(export.path), resp.Body, c.Overwrite)
+	written, err := writeFileAtomically(destination, filepath.Base(export.path), resp.Body, c.Overwrite)
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "file_write_error", fmt.Sprintf("write output file: %v", err))
 	}
@@ -608,9 +608,9 @@ func docBodyLength(doc *docs.Document) int64 {
 	return last.EndIndex
 }
 
-func writeFileAtomically(root *os.Root, name string, src io.Reader, overwrite bool) (int64, error) {
+func writeFileAtomically(destination *exportDestination, name string, src io.Reader, overwrite bool) (int64, error) {
 	if !overwrite {
-		if _, err := root.Lstat(name); err == nil {
+		if _, err := destination.Lstat(name); err == nil {
 			return 0, fmt.Errorf("output file already exists; pass --overwrite to replace it")
 		} else if !os.IsNotExist(err) {
 			return 0, fmt.Errorf("check output file: %w", err)
@@ -618,14 +618,11 @@ func writeFileAtomically(root *os.Root, name string, src io.Reader, overwrite bo
 	}
 
 	tmpPath := ".gog-lite-export-" + rand.Text()
-	tmp, err := root.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	tmp, err := destination.openTemp(tmpPath)
 	if err != nil {
 		return 0, fmt.Errorf("create temp file: %w", err)
 	}
-	defer func() {
-		_ = tmp.Close()
-		_ = root.Remove(tmpPath)
-	}()
+	defer tmp.cleanup()
 
 	written, err := io.Copy(tmp, src)
 	if err != nil {
@@ -634,19 +631,7 @@ func writeFileAtomically(root *os.Root, name string, src io.Reader, overwrite bo
 	if err := tmp.Sync(); err != nil {
 		return 0, fmt.Errorf("sync temp file: %w", err)
 	}
-	if err := tmp.Close(); err != nil {
-		return 0, fmt.Errorf("close temp file: %w", err)
-	}
-
-	if overwrite {
-		if err := root.Rename(tmpPath, name); err != nil {
-			return 0, fmt.Errorf("replace output file: %w", err)
-		}
-		return written, nil
-	}
-
-	// Linking publishes the complete file atomically and fails if the target exists.
-	if err := root.Link(tmpPath, name); errors.Is(err, os.ErrExist) {
+	if err := tmp.publish(name, overwrite); !overwrite && errors.Is(err, os.ErrExist) {
 		return 0, fmt.Errorf("output file already exists; pass --overwrite to replace it")
 	} else if err != nil {
 		return 0, fmt.Errorf("commit output file: %w", err)
