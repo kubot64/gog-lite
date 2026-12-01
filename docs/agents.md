@@ -66,7 +66,7 @@ AI や自動化が安定して依存してよい契約は次の通り。
 | `require_approval_actions` | 既定の承認必須アクションに追加する |
 | `exempt_approval_actions` | 既定から承認を外す。`require_approval_actions` にもあるアクションは承認必須のまま |
 
-既定の承認必須アクションは `calendar.delete`、`docs.write.replace`、`docs.find_replace`、`sheets.update`、`slides.write`。実行時にトークンを確認するのは `calendar delete`、`docs write --replace`、`docs find-replace`、`sheets update`、`slides write`。`auth approval-token` は、この実効集合に入っているアクションにだけトークンを発行する。
+既定の承認必須アクションは `calendar.delete`、`docs.write.replace`、`docs.find_replace`、`sheets.update`、`slides.write`。`require_approval_actions` には `gmail.draft`、`calendar.create`、`calendar.update`、`docs.create`、`docs.export`、`docs.write`、`sheets.append` も指定できる。追加した要件は `--dry-run` の `requires_approval_token` に反映される。本実行では `--approval-token` または `--approval-token-file` で承認を渡す。`sheets update` では `--approval-token` を使用する。
 
 ```json
 {
@@ -75,7 +75,7 @@ AI や自動化が安定して依存してよい契約は次の通り。
 }
 ```
 
-この例では `gmail.draft` の承認トークンを発行でき、`slides.write` は承認不要になる。`calendar.delete` は承認必須のまま。`slides write` の `--confirm-write` は残る。
+この例では `gmail send` が `gmail.draft` の承認トークンを要求する。`slides write` は `--confirm-write` を指定して実行する。`calendar.delete` は承認必須のまま。
 
 ## What Agents May Safely Depend On
 
@@ -212,6 +212,8 @@ gog-lite --help
 - 正規化したアドレスがすでに `blocked_accounts` にあるときは追加しない。再実行しても policy の内容は変わらない。
 - `--dry-run` は失効リクエストを送らず、ローカル削除もブロックもしない。確認用 JSON と監査ログだけを返す。終了コードは 0。
 - `auth remove` はローカルのトークン削除だけで、Google 側の失効はしない。
+- 許可リストが有効なときは、それぞれ `auth.remove` と `auth.emergency_revoke` を `allowed_actions` に追加する。許可された管理操作はブロック済みのアカウントにも実行できる。
+- `auth login` と `auth remove` の `--dry-run` は確認用 JSON と監査ログを返し、認証状態を変更しない。
 - `auth login` の userinfo 取得は 30 秒で打ち切る。時間切れの code は `auth_exchange_error`（終了コード 1）。
 - `auth login` のステップ 1 を 10 分以内に再実行すると、同じスコープの状態を使い回す。Linux と macOS で使い回すのは、保存したポートで保持プロセスが案内ページを返したときだけである。別プロセスがポートを占有しているときは、その状態を削除し、新しい `auth_url` を返す。前回と違うときは、新しい URL を開く。Windows ではポートを保持しない。空いているときだけ同じ状態を使い回し、別プロセスが使っているときは新しい `auth_url` を返す。案内ページは開かないので、アドレスバーの URL をコピーする。
 - `auth login` の userinfo が HTTP 200 以外のときの code は `auth_exchange_error`（終了コード 1）。`error` は `userinfo request failed` と HTTP ステータスコードだけ。応答本文と `error_description` は出さない。
@@ -444,6 +446,8 @@ echo "初期内容" | gog-lite docs create --account EMAIL --title "新規ドキ
 #### export
 
 `--allowed-output-dir` の外は `output_not_allowed`（終了コード 4）。`--dry-run` でも同じで、API は呼ばない。
+
+gog-lite の設定ディレクトリへのエクスポートも拒否する。既定では、出力先を原子的に確定するためハードリンク対応のファイルシステムが必要。`--overwrite` を指定すると既存ファイルの置換を許可する。
 
 ```bash
 gog-lite docs export --account EMAIL --doc-id DOC_ID --format pdf|docx|txt|odt|html --output PATH [--overwrite]

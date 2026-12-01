@@ -338,13 +338,15 @@ func TestEmailFromUserInfo_Unverified(t *testing.T) {
 	}
 }
 
+const testOAuthState = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
 func TestLoadManualStateByState_Match(t *testing.T) {
 	configHome := t.TempDir()
 	t.Setenv("HOME", configHome)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 
 	st := manualState{
-		State:        "state-1",
+		State:        testOAuthState,
 		RedirectURI:  "http://127.0.0.1:1234/oauth2/callback",
 		Scopes:       []string{"a", "b"},
 		CreatedAt:    time.Now().UTC(),
@@ -354,7 +356,7 @@ func TestLoadManualStateByState_Match(t *testing.T) {
 		t.Fatalf("saveManualState: %v", err)
 	}
 
-	got, ok, err := loadManualStateByState("state-1", []string{"b", "a"})
+	got, ok, err := loadManualStateByState(testOAuthState, []string{"b", "a"})
 	if err != nil {
 		t.Fatalf("loadManualStateByState: %v", err)
 	}
@@ -366,12 +368,33 @@ func TestLoadManualStateByState_Match(t *testing.T) {
 	}
 }
 
+func TestStep2RejectsMalformedStateBeforeOpeningStateStore(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("HOME", configHome)
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	dir, err := config.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"not a state token", strings.Repeat("A", 42) + "!"} {
+		query := url.Values{"code": {"unused"}, "state": {state}}
+		_, err := Step2(context.Background(), config.ClientCredentials{}, AuthorizeOptions{Scopes: []string{"email"}},
+			"http://127.0.0.1:1234/oauth2/callback?"+query.Encode())
+		if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+			t.Fatalf("malformed input must not open the OAuth state store, stat err=%v", statErr)
+		}
+		if err == nil {
+			t.Fatal("expected malformed state to be rejected")
+		}
+	}
+}
+
 func TestLoadManualStateByState_NotFound(t *testing.T) {
 	configHome := t.TempDir()
 	t.Setenv("HOME", configHome)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 
-	_, ok, err := loadManualStateByState("missing", []string{"a"})
+	_, ok, err := loadManualStateByState(testOAuthState, []string{"a"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -386,7 +409,7 @@ func TestLoadManualStateByState_RejectsMissingVerifier(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 
 	st := manualState{
-		State:       "state-old",
+		State:       testOAuthState,
 		RedirectURI: "http://127.0.0.1:1234/oauth2/callback",
 		Scopes:      []string{"a"},
 		CreatedAt:   time.Now().UTC(),
@@ -395,7 +418,7 @@ func TestLoadManualStateByState_RejectsMissingVerifier(t *testing.T) {
 		t.Fatalf("saveManualState: %v", err)
 	}
 
-	_, ok, err := loadManualStateByState("state-old", []string{"a"})
+	_, ok, err := loadManualStateByState(testOAuthState, []string{"a"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -403,7 +426,7 @@ func TestLoadManualStateByState_RejectsMissingVerifier(t *testing.T) {
 		t.Fatal("expected ok=false for state without a PKCE verifier")
 	}
 
-	path, err := manualStatePath("state-old")
+	path, err := manualStatePath(testOAuthState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +743,7 @@ func TestStep1_ReusesStateWhenCallbackPortIsFree(t *testing.T) {
 	}
 
 	st := manualState{
-		State:        "freestate",
+		State:        testOAuthState,
 		RedirectURI:  redirectURI,
 		Scopes:       []string{"email"},
 		CreatedAt:    time.Now().UTC(),
@@ -819,13 +842,9 @@ func TestStep1_CallbackPortOccupied(t *testing.T) {
 			tt.serve(t, ln)
 			waitUntilDial(t, ln.Addr().String())
 
-			_, port, err := net.SplitHostPort(ln.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
 			redirectURI := "http://" + ln.Addr().String() + "/oauth2/callback"
 			st := manualState{
-				State:        "occupied" + port,
+				State:        testOAuthState,
 				RedirectURI:  redirectURI,
 				Scopes:       []string{"email"},
 				CreatedAt:    time.Now().UTC(),
@@ -955,13 +974,9 @@ func TestStep1_ReplacesStateWhenCallbackRedirectsToHolderPage(t *testing.T) {
 	t.Cleanup(func() { _ = redirSrv.Close() })
 	waitUntilDial(t, redirLn.Addr().String())
 
-	_, port, err := net.SplitHostPort(redirLn.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
 	redirectURI := "http://" + redirLn.Addr().String() + "/oauth2/callback"
 	st := manualState{
-		State:        "redirect" + port,
+		State:        testOAuthState,
 		RedirectURI:  redirectURI,
 		Scopes:       []string{"email"},
 		CreatedAt:    time.Now().UTC(),
@@ -1082,7 +1097,7 @@ func exerciseStep1WithoutCallbackHolder(t *testing.T) {
 
 		redirectURI := "http://" + ln.Addr().String() + "/oauth2/callback"
 		st := manualState{
-			State:        "holderpage",
+			State:        testOAuthState,
 			RedirectURI:  redirectURI,
 			Scopes:       []string{"email"},
 			CreatedAt:    time.Now().UTC(),

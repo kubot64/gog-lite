@@ -207,13 +207,14 @@ func (c *CalendarGetCmd) Run(ctx context.Context, _ *RootFlags) error {
 
 // CalendarCreateCmd creates a calendar event.
 type CalendarCreateCmd struct {
-	Account     string `name:"account" required:"" short:"a" help:"Google account email."`
-	CalendarID  string `name:"calendar-id" default:"primary" help:"Calendar ID."`
-	Title       string `name:"title" required:"" help:"Event title."`
-	Start       string `name:"start" required:"" help:"Start time in RFC3339 format."`
-	End         string `name:"end" required:"" help:"End time in RFC3339 format."`
-	Description string `name:"description" help:"Event description."`
-	Location    string `name:"location" help:"Event location."`
+	ApprovalFlags `embed:""`
+	Account       string `name:"account" required:"" short:"a" help:"Google account email."`
+	CalendarID    string `name:"calendar-id" default:"primary" help:"Calendar ID."`
+	Title         string `name:"title" required:"" help:"Event title."`
+	Start         string `name:"start" required:"" help:"Start time in RFC3339 format."`
+	End           string `name:"end" required:"" help:"End time in RFC3339 format."`
+	Description   string `name:"description" help:"Event description."`
+	Location      string `name:"location" help:"Event location."`
 }
 
 func (c *CalendarCreateCmd) Run(ctx context.Context, root *RootFlags) error {
@@ -230,6 +231,11 @@ func (c *CalendarCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 	}
 
 	dryRun := root.DryRun
+
+	required, err := configuredApprovalRequired("calendar.create")
+	if err != nil {
+		return err
+	}
 
 	if dryRun {
 		if err := appendAuditLog(root.AuditLog, auditEntry{
@@ -248,11 +254,24 @@ func (c *CalendarCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 			"end":         c.End,
 			"description": c.Description,
 			"location":    c.Location,
-		}, dryRunPayloadOptions{WouldCallAPI: true}))
+		}, dryRunPayloadOptions{RequiresApprovalToken: required, WouldCallAPI: true}))
 	}
 
 	if err := enforceWriteRateLimit("calendar.create"); err != nil {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
+	}
+
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "calendar.create",
+		Account: normalizeEmail(c.Account),
+		Target:  c.CalendarID,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
+	if err := c.ApprovalFlags.consumeIfRequired(required, c.Account, "calendar.create"); err != nil {
+		return err
 	}
 
 	svc, err := currentCommandDeps().newCalendarWriteService(ctx, c.Account)
@@ -272,14 +291,6 @@ func (c *CalendarCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 	if err != nil {
 		return writeGoogleAPIError("create_error", err)
 	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "calendar.create",
-		Account: normalizeEmail(c.Account),
-		Target:  created.Id,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
-	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{
 		"id":          created.Id,
@@ -293,14 +304,15 @@ func (c *CalendarCreateCmd) Run(ctx context.Context, root *RootFlags) error {
 
 // CalendarUpdateCmd updates a calendar event.
 type CalendarUpdateCmd struct {
-	Account     string `name:"account" required:"" short:"a" help:"Google account email."`
-	EventID     string `name:"event-id" required:"" help:"Calendar event ID."`
-	CalendarID  string `name:"calendar-id" default:"primary" help:"Calendar ID."`
-	Title       string `name:"title" help:"New event title."`
-	Start       string `name:"start" help:"New start time in RFC3339 format."`
-	End         string `name:"end" help:"New end time in RFC3339 format."`
-	Description string `name:"description" help:"New event description."`
-	Location    string `name:"location" help:"New event location."`
+	ApprovalFlags `embed:""`
+	Account       string `name:"account" required:"" short:"a" help:"Google account email."`
+	EventID       string `name:"event-id" required:"" help:"Calendar event ID."`
+	CalendarID    string `name:"calendar-id" default:"primary" help:"Calendar ID."`
+	Title         string `name:"title" help:"New event title."`
+	Start         string `name:"start" help:"New start time in RFC3339 format."`
+	End           string `name:"end" help:"New end time in RFC3339 format."`
+	Description   string `name:"description" help:"New event description."`
+	Location      string `name:"location" help:"New event location."`
 }
 
 func (c *CalendarUpdateCmd) Run(ctx context.Context, root *RootFlags) error {
@@ -322,6 +334,11 @@ func (c *CalendarUpdateCmd) Run(ctx context.Context, root *RootFlags) error {
 
 	dryRun := root.DryRun
 
+	required, err := configuredApprovalRequired("calendar.update")
+	if err != nil {
+		return err
+	}
+
 	if dryRun {
 		if err := appendAuditLog(root.AuditLog, auditEntry{
 			Action:  "calendar.update",
@@ -340,11 +357,24 @@ func (c *CalendarUpdateCmd) Run(ctx context.Context, root *RootFlags) error {
 			"end":         c.End,
 			"description": c.Description,
 			"location":    c.Location,
-		}, dryRunPayloadOptions{WouldCallAPI: true}))
+		}, dryRunPayloadOptions{RequiresApprovalToken: required, WouldCallAPI: true}))
 	}
 
 	if err := enforceWriteRateLimit("calendar.update"); err != nil {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
+	}
+
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "calendar.update",
+		Account: normalizeEmail(c.Account),
+		Target:  c.EventID,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
+	if err := c.ApprovalFlags.consumeIfRequired(required, c.Account, "calendar.update"); err != nil {
+		return err
 	}
 
 	svc, err := googleapi.NewCalendarWrite(ctx, c.Account)
@@ -381,14 +411,6 @@ func (c *CalendarUpdateCmd) Run(ctx context.Context, root *RootFlags) error {
 	updated, err := svc.Events.Update(c.CalendarID, c.EventID, event).Do()
 	if err != nil {
 		return writeGoogleAPIError("update_error", err)
-	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "calendar.update",
-		Account: normalizeEmail(c.Account),
-		Target:  c.EventID,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{
@@ -448,6 +470,15 @@ func (c *CalendarDeleteCmd) Run(ctx context.Context, root *RootFlags) error {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
 	}
 
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "calendar.delete",
+		Account: normalizeEmail(c.Account),
+		Target:  c.EventID,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
 	required, err := actionRequiresApproval("calendar.delete")
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
@@ -469,14 +500,6 @@ func (c *CalendarDeleteCmd) Run(ctx context.Context, root *RootFlags) error {
 
 	if err := svc.Events.Delete(c.CalendarID, c.EventID).Do(); err != nil {
 		return writeGoogleAPIError("delete_error", err)
-	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "calendar.delete",
-		Account: normalizeEmail(c.Account),
-		Target:  c.EventID,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{

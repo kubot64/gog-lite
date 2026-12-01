@@ -33,7 +33,7 @@ AIエージェントが Gmail / Google Calendar / Google Docs / Google Sheets / 
 - `require_approval_actions`: ここに書いたアクションを、既定の承認必須アクションに加える。
 - `exempt_approval_actions`: 既定の対象から承認を外す。`require_approval_actions` にも書いてあるアクションは承認必須のまま。
 
-承認を確認するのは `calendar delete`、`docs write --replace`、`docs find-replace`、`sheets update`、`slides write` と、`auth approval-token` の発行である。
+Gmail、Calendar、Docs、Sheets、Slides の書き込みでは、設定で追加した承認要件も実行時に確認する。`--dry-run` の `requires_approval_token` で必要かどうかを確認できる。
 
 ```json
 {
@@ -42,7 +42,9 @@ AIエージェントが Gmail / Google Calendar / Google Docs / Google Sheets / 
 }
 ```
 
-この例では `auth approval-token --action gmail.draft` を発行でき、`slides write` は承認トークンなしで実行できる。`calendar.delete` など残りの既定は承認必須のまま。`slides write` の `--confirm-write` は別の確認で、オプトアウトしても残る。
+この例では `gmail send` に `auth approval-token --action gmail.draft` で発行したトークンを渡す。`gmail.send` として設定・発行した承認トークンも使える。`slides write` は `--confirm-write` を指定して実行する。`calendar.delete` など残りの既定は承認必須のまま。
+
+`allowed_actions` が空でない場合、認証情報の削除には `auth.remove`、緊急失効には `auth.emergency_revoke` の許可が必要。許可された管理操作は `blocked_accounts` にあるアカウントにも実行できる。
 
 ## インストール
 
@@ -233,7 +235,7 @@ HTTP 400 で `error` が `invalid_token` のとき（すでに無効、または
 {"dry_run": true, "action": "auth.emergency_revoke", "params": {"account": "you@gmail.com"}}
 ```
 
-`auth remove` はローカルのトークンを削除するだけで、Google 側は失効しない。
+`auth remove` はローカルのトークンを削除するだけで、Google 側は失効しない。`auth remove` と `auth login` の `--dry-run` は確認用 JSON と監査ログを返し、認証状態を変更しない。
 
 ### Gmail
 
@@ -447,7 +449,9 @@ macOS では上記2値を Keychain に保存しておけば、環境変数未設
 
 ## 監査ログ
 
-書き込み系コマンドは、`--dry-run` を含めて、監査ログへ 1 行追記する。`--audit-log` を省略したときのパスは設定ディレクトリの `audit.log`。追記には keyring が必要で、失敗時の code は `audit_error`（終了コード 1）。ヘッドレスでは上の `GOG_LITE_KEYRING_BACKEND=file` と `GOG_LITE_KEYRING_PASSWORD` を設定する。Linux でセッションバスが無い場合もファイルバックエンドになる。`GOG_LITE_KEYRING_BACKEND` を省略しても `GOG_LITE_KEYRING_PASSWORD` は必要。
+書き込み系コマンドは、`--dry-run` を含めて、監査ログへ 1 行追記する。本実行の行は変更前に保存した試行を表す。`calendar create` の `target` はカレンダー ID で、`docs create` では発行前のドキュメント ID を省略する。操作の結果と作成された ID はコマンドの出力で確認する。
+
+`--audit-log` を省略したときのパスは設定ディレクトリの `audit.log`。追記には keyring が必要で、失敗時は変更を実行せず `audit_error`（終了コード 1）を返す。ヘッドレスでは上の `GOG_LITE_KEYRING_BACKEND=file` と `GOG_LITE_KEYRING_PASSWORD` を設定する。Linux でセッションバスが無い場合もファイルバックエンドになる。`GOG_LITE_KEYRING_BACKEND` を省略しても `GOG_LITE_KEYRING_PASSWORD` は必要。
 
 各行は JSON で、次のフィールドを持つ。
 

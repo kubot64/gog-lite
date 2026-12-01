@@ -117,13 +117,14 @@ func (c *GmailGetCmd) Run(ctx context.Context, _ *RootFlags) error {
 
 // GmailSendCmd saves an email as a Gmail draft.
 type GmailSendCmd struct {
-	Account   string `name:"account" required:"" short:"a" help:"Google account email."`
-	To        string `name:"to" required:"" help:"Recipient email address."`
-	Subject   string `name:"subject" required:"" help:"Email subject."`
-	Body      string `name:"body" help:"Email body."`
-	BodyStdin bool   `name:"body-stdin" help:"Read email body from stdin."`
-	CC        string `name:"cc" help:"CC email addresses (comma-separated)."`
-	BCC       string `name:"bcc" help:"BCC email addresses (comma-separated)."`
+	ApprovalFlags `embed:""`
+	Account       string `name:"account" required:"" short:"a" help:"Google account email."`
+	To            string `name:"to" required:"" help:"Recipient email address."`
+	Subject       string `name:"subject" required:"" help:"Email subject."`
+	Body          string `name:"body" help:"Email body."`
+	BodyStdin     bool   `name:"body-stdin" help:"Read email body from stdin."`
+	CC            string `name:"cc" help:"CC email addresses (comma-separated)."`
+	BCC           string `name:"bcc" help:"BCC email addresses (comma-separated)."`
 }
 
 func (c *GmailSendCmd) Run(ctx context.Context, root *RootFlags) error {
@@ -169,6 +170,11 @@ func (c *GmailSendCmd) Run(ctx context.Context, root *RootFlags) error {
 		}
 	}
 
+	required, err := configuredApprovalRequired("gmail.draft")
+	if err != nil {
+		return err
+	}
+
 	if root.DryRun {
 		if err := appendAuditLog(root.AuditLog, auditEntry{
 			Action:  "gmail.draft",
@@ -186,11 +192,24 @@ func (c *GmailSendCmd) Run(ctx context.Context, root *RootFlags) error {
 			"bcc":         c.BCC,
 			"subject":     c.Subject,
 			"body_length": len(body),
-		}, dryRunPayloadOptions{WouldCallAPI: true}))
+		}, dryRunPayloadOptions{RequiresApprovalToken: required, WouldCallAPI: true}))
 	}
 
 	if err := enforceRateLimit("gmail.send", 20, time.Minute); err != nil {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
+	}
+
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "gmail.draft",
+		Account: normalizeEmail(c.Account),
+		Target:  c.To,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
+	if err := c.ApprovalFlags.consumeIfRequired(required, c.Account, "gmail.draft"); err != nil {
+		return err
 	}
 
 	svc, err := currentCommandDeps().newGmailWriteService(ctx, c.Account)
@@ -222,14 +241,6 @@ func (c *GmailSendCmd) Run(ctx context.Context, root *RootFlags) error {
 	}).Do()
 	if err != nil {
 		return writeGoogleAPIError("draft_error", err)
-	}
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "gmail.draft",
-		Account: normalizeEmail(c.Account),
-		Target:  c.To,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{

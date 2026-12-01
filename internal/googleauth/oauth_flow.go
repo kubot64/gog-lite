@@ -25,6 +25,7 @@ import (
 
 var (
 	errMissingState        = errors.New("missing state in redirect URL")
+	errInvalidState        = errors.New("invalid OAuth state; run step 1 again")
 	errNoCodeInURL         = errors.New("no code found in URL")
 	errNoEmailInToken      = errors.New("no email found in userinfo")
 	errEmailNotVerified    = errors.New("userinfo email is not verified")
@@ -131,12 +132,23 @@ func manualStateDir() (string, error) {
 }
 
 func manualStatePath(state string) (string, error) {
+	if !validManualState(state) {
+		return "", errInvalidState
+	}
 	dir, err := manualStateDir()
 	if err != nil {
 		return "", err
 	}
 
 	return filepath.Join(dir, manualStateFilePrefix+state+manualStateFileSuffix), nil
+}
+
+func validManualState(state string) bool {
+	if len(state) != base64.RawURLEncoding.EncodedLen(32) {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(state)
+	return err == nil && len(decoded) == 32 && base64.RawURLEncoding.EncodeToString(decoded) == state
 }
 
 func saveManualState(st manualState) error {
@@ -192,6 +204,10 @@ func loadManualState(scopes []string) (manualState, bool, error) {
 		if !strings.HasPrefix(name, manualStateFilePrefix) || !strings.HasSuffix(name, manualStateFileSuffix) {
 			continue
 		}
+		state := strings.TrimSuffix(strings.TrimPrefix(name, manualStateFilePrefix), manualStateFileSuffix)
+		if !validManualState(state) || !ent.Type().IsRegular() {
+			continue
+		}
 
 		path := filepath.Join(dir, name)
 
@@ -208,6 +224,9 @@ func loadManualState(scopes []string) (manualState, bool, error) {
 
 		if st.State == "" || st.RedirectURI == "" {
 			_ = os.Remove(path)
+			continue
+		}
+		if st.State != state {
 			continue
 		}
 
@@ -241,12 +260,22 @@ func loadManualStateByState(state string, scopes []string) (manualState, bool, e
 		return manualState{}, false, err
 	}
 
-	data, err := os.ReadFile(path) //nolint:gosec
+	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return manualState{}, false, nil
 		}
 
+		return manualState{}, false, fmt.Errorf("read manual auth state: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return manualState{}, false, nil
+	}
+	data, err := os.ReadFile(path) //nolint:gosec
+	if os.IsNotExist(err) {
+		return manualState{}, false, nil
+	}
+	if err != nil {
 		return manualState{}, false, fmt.Errorf("read manual auth state: %w", err)
 	}
 
@@ -258,6 +287,9 @@ func loadManualStateByState(state string, scopes []string) (manualState, bool, e
 
 	if st.State == "" || st.RedirectURI == "" {
 		_ = os.Remove(path)
+		return manualState{}, false, nil
+	}
+	if st.State != state {
 		return manualState{}, false, nil
 	}
 

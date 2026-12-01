@@ -173,6 +173,15 @@ func (c *SheetsUpdateCmd) Run(ctx context.Context, root *RootFlags) error {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
 	}
 
+	if err := appendAuditLog(root.AuditLog, auditEntry{
+		Action:  "sheets.update",
+		Account: normalizeEmail(c.Account),
+		Target:  c.SpreadsheetID,
+		DryRun:  false,
+	}); err != nil {
+		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
 	required, err := actionRequiresApproval("sheets.update")
 	if err != nil {
 		return output.WriteError(output.ExitCodeError, "policy_error", err.Error())
@@ -189,19 +198,11 @@ func (c *SheetsUpdateCmd) Run(ctx context.Context, root *RootFlags) error {
 	}
 
 	valueRange := &sheets.ValueRange{Values: toInterfaceSlice(values)}
+
 	resp, err := svc.Spreadsheets.Values.Update(c.SpreadsheetID, c.Range, valueRange).
 		ValueInputOption(valueInput).Do()
 	if err != nil {
 		return writeGoogleAPIError("sheets_update_error", err)
-	}
-
-	if err := appendAuditLog(root.AuditLog, auditEntry{
-		Action:  "sheets.update",
-		Account: normalizeEmail(c.Account),
-		Target:  c.SpreadsheetID,
-		DryRun:  false,
-	}); err != nil {
-		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
 	}
 
 	return output.WriteJSON(os.Stdout, map[string]any{
@@ -215,6 +216,7 @@ func (c *SheetsUpdateCmd) Run(ctx context.Context, root *RootFlags) error {
 
 // SheetsAppendCmd appends rows to a sheet.
 type SheetsAppendCmd struct {
+	ApprovalFlags `embed:""`
 	Account       string `name:"account" required:"" short:"a" help:"Google account email."`
 	SpreadsheetID string `name:"spreadsheet-id" required:"" help:"Google Sheets spreadsheet ID."`
 	Range         string `name:"range" required:"" help:"Sheet or range to append to (e.g. Sheet1)."`
@@ -247,6 +249,11 @@ func (c *SheetsAppendCmd) Run(ctx context.Context, root *RootFlags) error {
 		return output.WriteError(output.ExitCodeError, "invalid_value_input", err.Error())
 	}
 
+	required, err := configuredApprovalRequired("sheets.append")
+	if err != nil {
+		return err
+	}
+
 	if root.DryRun {
 		if err := appendAuditLog(root.AuditLog, auditEntry{
 			Action:  "sheets.append",
@@ -262,23 +269,11 @@ func (c *SheetsAppendCmd) Run(ctx context.Context, root *RootFlags) error {
 			"range":          c.Range,
 			"row_count":      len(values),
 			"value_input":    valueInput,
-		}, dryRunPayloadOptions{WouldCallAPI: true}))
+		}, dryRunPayloadOptions{RequiresApprovalToken: required, WouldCallAPI: true}))
 	}
 
 	if err := enforceWriteRateLimit("sheets.append"); err != nil {
 		return output.WriteError(output.ExitCodeError, "rate_limited", err.Error())
-	}
-
-	svc, err := googleapi.NewSheetsWrite(ctx, c.Account)
-	if err != nil {
-		return sheetsAuthError(err)
-	}
-
-	valueRange := &sheets.ValueRange{Values: toInterfaceSlice(values)}
-	resp, err := svc.Spreadsheets.Values.Append(c.SpreadsheetID, c.Range, valueRange).
-		ValueInputOption(valueInput).InsertDataOption("INSERT_ROWS").Do()
-	if err != nil {
-		return writeGoogleAPIError("sheets_append_error", err)
 	}
 
 	if err := appendAuditLog(root.AuditLog, auditEntry{
@@ -288,6 +283,23 @@ func (c *SheetsAppendCmd) Run(ctx context.Context, root *RootFlags) error {
 		DryRun:  false,
 	}); err != nil {
 		return output.WriteError(output.ExitCodeError, "audit_error", err.Error())
+	}
+
+	if err := c.ApprovalFlags.consumeIfRequired(required, c.Account, "sheets.append"); err != nil {
+		return err
+	}
+
+	svc, err := googleapi.NewSheetsWrite(ctx, c.Account)
+	if err != nil {
+		return sheetsAuthError(err)
+	}
+
+	valueRange := &sheets.ValueRange{Values: toInterfaceSlice(values)}
+
+	resp, err := svc.Spreadsheets.Values.Append(c.SpreadsheetID, c.Range, valueRange).
+		ValueInputOption(valueInput).InsertDataOption("INSERT_ROWS").Do()
+	if err != nil {
+		return writeGoogleAPIError("sheets_append_error", err)
 	}
 
 	updatedRange := ""
